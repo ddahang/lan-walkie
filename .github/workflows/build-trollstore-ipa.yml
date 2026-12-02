@@ -5,7 +5,8 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    # 用通用标签，避免特定 runner 配置（如 macos-14-arm64-us-default）不可用导致排队失败
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
