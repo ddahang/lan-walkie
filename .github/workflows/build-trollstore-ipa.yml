@@ -58,8 +58,23 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # 发布到 Release，生成稳定公开直链，手机浏览器点开即可下载（无需登录 GitHub）
+      - name: Publish IPA to Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ipa-latest
+          name: LanWalkie IPA (iOS 16+ / TrollStore)
+          body: |
+            局域网对讲机 IPA，假签名，巨魔 TrollStore 直接安装。
+            安装：下载后用 TrollStore 打开本文件即可，永久有效。
+          files: ios/build/LanWalkie-TrollStore.ipa
+          fail_on_unmatched_files: true
+
 # 使用说明（无需任何 Secrets / Apple 开发者账号）：
-# 1. 把项目 push 到任意 GitHub 仓库
-# 2. Actions 标签页 -> 本工作流 -> Run workflow
-# 3. 构建完成后下载 Artifact（LanWalkie-TrollStore-IPA）
-# 4. 解压得到 LanWalkie-TrollStore.ipa，传到 iPhone 用巨魔 TrollStore 安装
+# 1. Actions 标签页 -> 本工作流 -> Run workflow
+# 2. 构建完成后有二种获取方式：
+#    a) 手机直接打开直链下载（推荐）：
+#       https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-TrollStore.ipa
+#    b) 登录 GitHub 在该次运行底部 Artifacts 下载 zip 后解压
+# 3. 用巨魔 TrollStore 打开 IPA 安装即可（假签名永久有效）
