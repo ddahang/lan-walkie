@@ -1,43 +1,68 @@
 #!/usr/bin/env bash
 # 生成「假签名 IPA」，专供巨魔 TrollStore 直接安装（永久有效，无需 Apple 账号）
-# 仍需 macOS 运行（可用 GitHub Actions macos runner）
+# 需在 macOS 上运行（本地 Mac 或 GitHub Actions 的 macos runner）
 # 用法：bash build-trollstore.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 
+echo "== 1/5 检查工具链 =="
+xcodebuild -version
 for tool in xcodegen ldid; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "安装 $tool..."
+    echo "安装 $tool ..."
     brew install "$tool"
   fi
 done
 
-xcodegen generate
-rm -rf build/trollstore
-mkdir -p build/trollstore/Payload
+echo "== 2/5 生成 Xcode 工程 =="
+xcodegen generate --spec project.yml
 
+echo "== 3/5 编译（关闭代码签名） =="
+rm -rf build/trollstore build/derived
+mkdir -p build/trollstore/Payload
+set +e
 xcodebuild \
   -project LanWalkie.xcodeproj \
   -scheme LanWalkie \
   -configuration Release \
+  -sdk iphoneos \
   -destination 'generic/platform=iOS' \
   -derivedDataPath build/derived \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
-  clean build
+  CODE_SIGN_IDENTITY="" \
+  ARCHS=arm64 \
+  ONLY_ACTIVE_ARCH=NO \
+  clean build 2>&1 | tee build-xcodebuild.log
+STATUS=${PIPESTATUS[0]}
+set -e
+if [ "$STATUS" -ne 0 ]; then
+  echo "❌ xcodebuild 失败（exit $STATUS），以下为错误摘要："
+  grep -E "error:|warning: .*deprecated|BUILD FAILED" build-xcodebuild.log | head -60 || true
+  exit "$STATUS"
+fi
 
-APP_PATH="build/derived/Build/Products/Release-iphoneos/LanWalkie.app"
-if [ ! -d "$APP_PATH" ]; then
-  echo "❌ 找不到编译产物：$APP_PATH"
+APP="build/derived/Build/Products/Release-iphoneos/LanWalkie.app"
+if [ ! -d "$APP" ]; then
+  echo "❌ 找不到编译产物：$APP"
+  ls -R build/derived/Build/Products 2>/dev/null || true
   exit 1
 fi
 
-cp -R "$APP_PATH" build/trollstore/Payload/
+echo "== 4/5 假签名（ldid） =="
+cp -R "$APP" build/trollstore/Payload/
+APP2="build/trollstore/Payload/LanWalkie.app"
+ldid -S "$APP2/LanWalkie"
+find "$APP2" -type f -perm -111 2>/dev/null | while read -r f; do
+  ldid -S "$f" >/dev/null 2>&1 || true
+done
 
-# TrollStore 要求 ldid 假签名（空 entitlements 即可）
-ldid -S build/trollstore/Payload/LanWalkie.app
-
-cd build/trollstore
-zip -qry ../LanWalkie-TrollStore.ipa Payload
+echo "== 5/5 打包 IPA =="
+(
+  cd build/trollstore
+  rm -f ../LanWalkie-TrollStore.ipa
+  zip -qry ../LanWalkie-TrollStore.ipa Payload
+)
+ls -lh build/LanWalkie-TrollStore.ipa
 echo "✅ IPA 已生成：ios/build/LanWalkie-TrollStore.ipa"
-echo "   传输到手机后用巨魔 TrollStore 安装即可（永久有效）"
+echo "   传到手机后用巨魔 TrollStore 安装即可（永久有效）"

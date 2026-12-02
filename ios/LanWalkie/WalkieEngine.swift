@@ -12,6 +12,9 @@ final class WalkieEngine: ObservableObject {
     @Published var isHost = false
     @Published var channel = ""
 
+    /// 是否已连上频道（供界面判断）
+    var connected: Bool { status == "已连接" }
+
     private var ws: URLSessionWebSocketTask?
     private var host: WalkieHost?
     private var beaconTimer: Timer?
@@ -68,14 +71,17 @@ final class WalkieEngine: ObservableObject {
         ws?.receive { [weak self] result in
             guard let self = self else { return }
             switch result {
-            case .success(.string(let text)):
-                self.handle(text)
-            case .success(.data(let data)):
-                self.audio.play(data)
+            case .success(let message):
+                switch message {
+                case .string(let text):
+                    self.handle(text)
+                case .data(let data):
+                    self.audio.play(data)
+                @unknown default:
+                    break
+                }
             case .failure:
                 self.publishStatus("连接失败")
-            @unknown default:
-                break
             }
             self.receiveLoop()
         }
@@ -83,7 +89,8 @@ final class WalkieEngine: ObservableObject {
 
     private func handle(_ text: String) {
         guard let data = text.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let obj = try? JSONSerialization.jsonObject(with: data),
+              let json = obj as? [String: Any],
               let type = json["type"] as? String else { return }
         switch type {
         case "welcome":
@@ -159,7 +166,7 @@ final class WalkieEngine: ObservableObject {
         ]
         let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
         func sendOnce() {
-            guard let conn = NWConnection(host: "255.255.255.255", port: 56789, using: .udp) else { return }
+            guard let conn = NWConnection(host: "255.255.255.255", port: NWEndpoint.Port(rawValue: 56789)!, using: .udp) else { return }
             conn.stateUpdateHandler = { state in
                 if case .ready = state {
                     conn.send(content: data, completion: .contentProcessed { _ in conn.cancel() })
@@ -209,8 +216,9 @@ private final class AudioPipeline {
                 return buffer
             }
             guard let channel = converted.int16ChannelData else { return }
-            let bytes = Data(bytes: UnsafeRawPointer(channel.pointee), count: Int(converted.frameLength) * 2)
-            self.accumulator.append(bytes)
+            let byteCount = Int(converted.frameLength) * 2
+            guard byteCount > 0 else { return }
+            self.accumulator.append(Data(bytes: channel, count: byteCount))
             while self.accumulator.count >= 1280 {
                 let frame = Data(self.accumulator.prefix(1280))
                 self.accumulator.removeFirst(1280)
@@ -246,20 +254,30 @@ private final class UDPDiscoverer {
     private let onFound: (String, String, String) -> Void
 
     static func ipString(_ endpoint: NWEndpoint?) -> String? {
-        guard case .hostPort(let host, _)? = endpoint, case .ip(let ip) = host else { return nil }
-        return ip
+        guard case .hostPort(let host, _)? = endpoint else { return nil }
+        switch host {
+        case .ipv4(let addr):
+            return "\(addr)"
+        case .ipv6(let addr):
+            return "\(addr)"
+        case .name(let name, _):
+            return name
+        @unknown default:
+            return nil
+        }
     }
 
     init(onFound: @escaping (String, String, String) -> Void) { self.onFound = onFound }
 
     func start() {
-        listener = try? NWListener(using: .udp, on: 56789)
+        listener = try? NWListener(using: .udp, on: NWEndpoint.Port(rawValue: 56789)!)
         listener?.newConnectionHandler = { [weak self] connection in
             connection.start(queue: .global())
             connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
                 guard let data = data,
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      json["app"] as? String == "lan-walkie",
+                      let obj = try? JSONSerialization.jsonObject(with: data),
+                      let json = obj as? [String: Any],
+                      (json["app"] as? String) == "lan-walkie",
                       let name = json["name"] as? String,
                       let ch = json["ch"] as? String,
                       let ip = Self.ipString(connection.remoteEndpoint) else { return }
@@ -299,7 +317,7 @@ private final class WalkieHost {
     }
 
     func start() {
-        listener = try? NWListener(using: .tcp, on: 8080)
+        listener = try? NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: 8080)!)
         listener?.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
         listener?.start(queue: .global())
     }
@@ -332,8 +350,9 @@ private final class WalkieHost {
                 conn.send(content: resp, completion: .contentProcessed { _ in conn.cancel() })
                 return
             }
-            let key = lines.first { $0.lowercased().hasPrefix("sec-websocket-key:") }?
-                .split(separator: ":", maxSplits: 1).last?.trimmingCharacters(in: .whitespaces) ?? ""
+            let keyLine = lines.first { $0.lowercased().hasPrefix("sec-websocket-key:") } ?? ""
+            let key = String(keyLine.split(separator: ":", maxSplits: 1).last ?? "")
+                .trimmingCharacters(in: .whitespaces)
             let accept = Data(SHA256.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8)))
                 .base64EncodedString()
             let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
@@ -395,7 +414,9 @@ private final class WalkieHost {
             out.append(126); out.append(UInt8(payload.count >> 8)); out.append(UInt8(payload.count & 0xFF))
         } else {
             out.append(127)
-            for i in stride(from: 56, through: 0, by: -8) { out.append(UInt8(payload.count >> i)) }
+            for i in stride(from: 56, through: 0, by: -8) {
+                out.append(UInt8(truncatingIfNeeded: payload.count >> i))
+            }
         }
         out.append(payload)
         return out
@@ -429,7 +450,8 @@ private final class WalkieHost {
             lock.unlock(); return
         }
         guard frame.opcode == 0x1,
-              let json = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
+              let obj = try? JSONSerialization.jsonObject(with: frame.payload),
+              let json = obj as? [String: Any],
               let type = json["type"] as? String else { lock.unlock(); return }
 
         switch type {

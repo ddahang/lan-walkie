@@ -1,4 +1,4 @@
-name: Build IPA for TrollStore (iOS 15+, no signing needed)
+name: Build IPA for TrollStore (iOS 16+)
 
 on:
   workflow_dispatch:
@@ -8,7 +8,12 @@ jobs:
     # 用通用标签，避免特定 runner 配置（如 macos-14-arm64-us-default）不可用导致排队失败
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      - name: Show toolchain versions
+        run: |
+          xcodebuild -version
+          sw_vers
 
       - name: Install build tools
         run: brew install xcodegen ldid
@@ -18,7 +23,17 @@ jobs:
           cd ios
           bash build-trollstore.sh
 
+      - name: Upload build log when failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ios/build-xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload IPA
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: LanWalkie-TrollStore-IPA
