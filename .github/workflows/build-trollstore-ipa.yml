@@ -2,6 +2,12 @@ name: Build IPA for TrollStore (iOS 16+)
 
 on:
   workflow_dispatch:
+  # 只要 iOS 源码或本工作流有改动就自动构建，免去手动点 Run workflow
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/build-trollstore-ipa.yml'
 
 permissions:
   contents: write
@@ -71,10 +77,5 @@ jobs:
           files: ios/build/LanWalkie-TrollStore.ipa
           fail_on_unmatched_files: true
 
-# 使用说明（无需任何 Secrets / Apple 开发者账号）：
-# 1. Actions 标签页 -> 本工作流 -> Run workflow
-# 2. 构建完成后有二种获取方式：
-#    a) 手机直接打开直链下载（推荐）：
-#       https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-TrollStore.ipa
-#    b) 登录 GitHub 在该次运行底部 Artifacts 下载 zip 后解压
-# 3. 用巨魔 TrollStore 打开 IPA 安装即可（假签名永久有效）
+# 直链（构建完成后可用）：
+# https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-TrollStore.ipa
