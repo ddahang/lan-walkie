@@ -1,0 +1,14 @@
+node_modules/
+server/node_modules/
+android/.gradle/
+android/local.properties
+android/app/build/
+android/build/
+android/.idea/
+ios/build/
+ios/*.xcodeproj/
+*.xcuserdatad/
+.DS_Store
+.workbuddy/
+*.apk
+.ipa

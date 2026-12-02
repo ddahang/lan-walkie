@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>局域网对讲机</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: #12161c; color: #e8eaed;
+    min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+    padding: 24px 16px; user-select: none;
+  }
+  h1 { font-size: 20px; font-weight: 600; letter-spacing: 4px; margin-bottom: 4px; }
+  .subtitle { font-size: 12px; color: #8a919c; margin-bottom: 24px; }
+  .card {
+    width: 100%; max-width: 380px; background: #1a2029; border-radius: 14px;
+    padding: 16px; margin-bottom: 16px; border: 1px solid #2a323e;
+  }
+  .row { display: flex; gap: 8px; align-items: center; }
+  input[type=text] {
+    flex: 1; background: #12161c; border: 1px solid #2a323e; border-radius: 8px;
+    padding: 10px 12px; color: #e8eaed; font-size: 14px; outline: none; min-width: 0;
+  }
+  input[type=text]:focus { border-color: #3d8bfd; }
+  button {
+    background: #2456a6; border: none; border-radius: 8px; color: #fff;
+    padding: 10px 16px; font-size: 14px; cursor: pointer;
+  }
+  button:disabled { opacity: .45; cursor: default; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #6b7280; display: inline-block; margin-right: 6px; }
+  .dot.on { background: #2ecc71; box-shadow: 0 0 6px #2ecc71; }
+  .status { font-size: 13px; color: #aab2bd; display: flex; align-items: center; }
+  .peers { font-size: 13px; color: #aab2bd; margin-top: 8px; line-height: 1.7; }
+  .peers .me { color: #3d8bfd; }
+  .peers .talking { color: #2ecc71; font-weight: 600; }
+  .ptt-wrap { margin-top: 8px; display: flex; flex-direction: column; align-items: center; }
+  #ptt {
+    width: 170px; height: 170px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #35c26b, #1d8a45 70%);
+    border: 6px solid #0e1a12; color: #fff; font-size: 26px; font-weight: 700;
+    letter-spacing: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.5);
+    touch-action: none;
+  }
+  #ptt:disabled { background: #2a323e; border-color: #12161c; color: #6b7280; box-shadow: none; }
+  #ptt.active {
+    background: radial-gradient(circle at 35% 30%, #ff5f52, #c62828 70%);
+    box-shadow: 0 0 30px rgba(230,60,50,.55), 0 8px 24px rgba(0,0,0,.5);
+    transform: scale(.96);
+  }
+  #talkState { margin-top: 14px; font-size: 14px; color: #8a919c; min-height: 20px; }
+  #talkState.me { color: #ff8a80; }
+  #talkState.other { color: #2ecc71; }
+  .toast {
+    position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%);
+    background: #2a323e; color: #fff; padding: 10px 18px; border-radius: 8px;
+    font-size: 13px; opacity: 0; transition: opacity .25s; pointer-events: none; max-width: 90vw;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+  <h1>局 域 网 对 讲 机</h1>
+  <div class="subtitle">LAN WALKIE-TALKIE · 半双工 · 按住说话</div>
+
+  <div class="card">
+    <div class="row">
+      <span class="dot" id="dot"></span>
+      <span class="status" id="status">未连接</span>
+      <button id="btnConnect" style="margin-left:auto">连接</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input type="text" id="addr" placeholder="服务器地址（默认自动）">
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input type="text" id="nick" placeholder="设备名称" maxlength="12">
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input type="text" id="pwd" placeholder="频道口令（6 位）" maxlength="16" inputmode="numeric">
+    </div>
+    <div class="peers" id="peers"></div>
+  </div>
+
+  <div class="ptt-wrap">
+    <button id="ptt" disabled>说话</button>
+    <div id="talkState"></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  'use strict';
+  const SAMPLE_RATE = 16000;      // 统一音频格式：16kHz 单声道 PCM16
+  const FRAME_SAMPLES = 640;      // 40ms / 帧
+  const JITTER_MS = 70;           // 播放抖动缓冲
+
+  const $ = id => document.getElementById(id);
+  const dot = $('dot'), statusEl = $('status'), peersEl = $('peers'),
+        btnConnect = $('btnConnect'), addrInput = $('addr'), nickInput = $('nick'),
+        ptt = $('ptt'), talkState = $('talkState'), toastEl = $('toast');
+
+  nickInput.value = localStorage.getItem('wt_nick') || '';
+  $('pwd').value = localStorage.getItem('wt_pwd') || '';
+  if (!addrInput.value) addrInput.placeholder = '服务器地址（默认 ' + location.host + '）';
+
+  let ws = null, myId = 0, currentTalker = null, talking = false;
+  let ctx = null, workletNode = null, micStream = null;
+  let nextPlayTime = 0, recording = false;
+
+  function toast(msg) {
+    toastEl.textContent = msg; toastEl.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(() => toastEl.classList.remove('show'), 2600);
+  }
+
+  // ---------- 连接 ----------
+  function connect() {
+    if (ws) { ws.close(); return; }
+    const host = addrInput.value.trim() || location.host;
+    const name = nickInput.value.trim() || '设备' + Math.floor(Math.random() * 90 + 10);
+    const pwd = $('pwd').value.trim();
+    if (!pwd) { toast('请输入频道口令'); return; }
+    localStorage.setItem('wt_nick', name);
+    localStorage.setItem('wt_pwd', pwd);
+    statusEl.textContent = '连接中…';
+    try { ws = new WebSocket('ws://' + host); }
+    catch (e) { statusEl.textContent = '地址无效'; return; }
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', name, pwd }));
+    ws.onclose = () => { setConnected(false); ws = null; };
+    ws.onerror = () => { statusEl.textContent = '连接失败，请检查地址'; };
+    ws.onmessage = ev => {
+      if (ev.data instanceof ArrayBuffer) { playAudio(ev.data); return; }
+      const msg = JSON.parse(ev.data);
+      switch (msg.type) {
+        case 'welcome': myId = msg.id; setConnected(true); toast('已加入频道 ' + msg.channel); break;
+        case 'auth-failed':
+          statusEl.textContent = msg.reason || '口令错误';
+          toast(msg.reason || '口令错误，请重新输入');
+          ws.close(); ws = null; setConnected(false);
+          break;
+        case 'peers': renderPeers(msg.peers); break;
+        case 'talk-granted': talking = true; startCapture(); showTalk('me', '（我）讲话中…'); break;
+        case 'talk-start':
+          currentTalker = msg.id;
+          showTalk('other', msg.name + ' 讲话中…');
+          resetJitter();
+          break;
+        case 'talk-end':
+          currentTalker = null;
+          talkState.textContent = ''; talkState.className = '';
+          break;
+        case 'talk-busy': toast('信道占用：' + msg.talker + ' 正在讲话'); break;
+      }
+    };
+  }
+
+  function setConnected(on) {
+    dot.classList.toggle('on', on);
+    statusEl.textContent = on ? '已连接' : '未连接';
+    btnConnect.textContent = on ? '断开' : '连接';
+    ptt.disabled = !on;
+    if (!on) {
+      peersEl.textContent = ''; talkState.textContent = '';
+      talking = false; currentTalker = null;
+      stopCapture();
+    }
+  }
+
+  function renderPeers(peers) {
+    peersEl.innerHTML = '在线 ' + peers.length + ' 台：' + peers.map(p =>
+      p.id === myId ? '<span class="me">我（' + p.name + '）</span>'
+        : (p.id === currentTalker ? '<span class="talking">📣 ' + p.name + '</span>' : p.name)
+    ).join('　');
+  }
+
+  function showTalk(kind, text) {
+    talkState.textContent = text;
+    talkState.className = kind;
+    renderPeers.lastPeers && renderPeers(renderPeers.lastPeers);
+  }
+
+  // ---------- 采集（按住说话） ----------
+  async function startCapture() {
+    try {
+      if (!ctx) {
+        try { ctx = new AudioContext({ sampleRate: SAMPLE_RATE }); } catch (e) { ctx = new AudioContext(); }
+        const workletCode = `
+          class PTTCapture extends AudioWorkletProcessor {
+            constructor() { super(); this.buf = new Float32Array(${FRAME_SAMPLES}); this.pos = 0; }
+            process(inputs) {
+              const ch = inputs[0][0];
+              if (!ch) return true;
+              for (let i = 0; i < ch.length; i++) {
+                this.buf[this.pos++] = ch[i];
+                if (this.pos === ${FRAME_SAMPLES}) {
+                  const out = new Int16Array(${FRAME_SAMPLES});
+                  for (let j = 0; j < ${FRAME_SAMPLES}; j++) {
+                    const s = Math.max(-1, Math.min(1, this.buf[j]));
+                    out[j] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                  }
+                  this.port.postMessage(out.buffer, [out.buffer]);
+                  this.pos = 0;
+                }
+              }
+              return true;
+            }
+          }
+          registerProcessor('ptt-capture', PTTCapture);`;
+        const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: 'text/javascript' }));
+        await ctx.audioWorklet.addModule(blobUrl);
+        workletNode = new AudioWorkletNode(ctx, 'ptt-capture');
+        workletNode.port.onmessage = e => {
+          if (ws && ws.readyState === 1 && recording) {
+            ws.send(e.data, { binary: true });   // 16k PCM16，如采样率不符会在发送前重采样
+          }
+        };
+      }
+      if (ctx.state === 'suspended') await ctx.resume();
+      if (ctx.sampleRate !== SAMPLE_RATE) workletNode._downsample = true;
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+      });
+      const src = ctx.createMediaStreamSource(micStream);
+      src.connect(workletNode);
+      recording = true;
+      // 原生采样率时在发送前降采样到 16k
+      if (ctx.sampleRate !== SAMPLE_RATE) wrapDownsample();
+    } catch (e) {
+      toast('麦克风权限被拒绝或不可用');
+      talking = false;
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'talk-end' }));
+    }
+  }
+
+  function stopCapture() {
+    recording = false;
+    if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+    if (workletNode) { try { workletNode.disconnect(); } catch (e) {} }
+  }
+
+  // 原生采样率 ≠ 16k 时，线性重采样包装
+  function wrapDownsample() {
+    const origPort = workletNode.port;
+    const bus = [];
+    origPort.onmessage = e => {
+      const pcm = new Int16Array(e.data);
+      const ratio = ctx.sampleRate / SAMPLE_RATE;
+      const outLen = Math.floor(pcm.length / ratio);
+      const out = new Int16Array(outLen);
+      for (let i = 0; i < outLen; i++) out[i] = pcm[Math.floor(i * ratio)];
+      if (ws && ws.readyState === 1 && recording) ws.send(out.buffer, { binary: true });
+    };
+  }
+
+  // ---------- 播放 ----------
+  function resetJitter() { nextPlayTime = 0; }
+
+  function playAudio(arrayBuf) {
+    if (!ctx) return;
+    let pcm = new Int16Array(arrayBuf);
+    let samples = new Float32Array(pcm.length);
+    for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
+    // 若录音端是 16k 而本地 ctx 是原生采样率，上采样
+    if (ctx.sampleRate !== SAMPLE_RATE) {
+      const ratio = ctx.sampleRate / SAMPLE_RATE;
+      const up = new Float32Array(Math.floor(samples.length * ratio));
+      for (let i = 0; i < up.length; i++) {
+        const idx = i / ratio, i0 = Math.floor(idx), fr = idx - i0;
+        up[i] = (samples[i0] || 0) * (1 - fr) + (samples[i0 + 1] || 0) * fr;
+      }
+      samples = up;
+    }
+    const buf = ctx.createBuffer(1, samples.length, ctx.sampleRate);
+    buf.copyToChannel(samples, 0);
+    const srcNode = ctx.createBufferSource();
+    srcNode.buffer = buf;
+    srcNode.connect(ctx.destination);
+    const now = ctx.currentTime;
+    if (nextPlayTime < now) nextPlayTime = now + JITTER_MS / 1000;
+    srcNode.start(nextPlayTime);
+    nextPlayTime += buf.duration;
+  }
+
+  // ---------- PTT 交互（支持触摸/鼠标） ----------
+  function pttDown(e) {
+    e.preventDefault();
+    if (!ws || ws.readyState !== 1 || talking) return;
+    if (ctx && ctx.state === 'suspended') ctx.resume();
+    ptt.classList.add('active');
+    ws.send(JSON.stringify({ type: 'talk-start' }));
+  }
+  function pttUp(e) {
+    if (!talking) return;
+    ptt.classList.remove('active');
+    talking = false;
+    stopCapture();
+    showTalk('', '');
+    talkState.textContent = '';
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'talk-end' }));
+  }
+  ptt.addEventListener('pointerdown', pttDown);
+  ptt.addEventListener('pointerup', pttUp);
+  ptt.addEventListener('pointercancel', pttUp);
+  ptt.addEventListener('pointerleave', pttUp);
+  window.addEventListener('contextmenu', e => { if (e.target === ptt) e.preventDefault(); });
+
+  btnConnect.addEventListener('click', connect);
+  nickInput.addEventListener('keydown', e => { if (e.key === 'Enter') connect(); });
+})();
+</script>
+</body>
+</html>

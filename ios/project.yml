@@ -1,0 +1,47 @@
+name: LanWalkie
+options:
+  bundleIdPrefix: com.kang
+  deploymentTarget:
+    iOS: 15.0
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settingGroups:
+  signing:
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: $(DEVELOPMENT_TEAM)
+    PROVISIONING_PROFILE_SPECIFIER: $(PROVISIONING_PROFILE_SPECIFIER)
+    CODE_SIGN_IDENTITY: $(CODE_SIGN_IDENTITY)
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    SWIFT_VERSION: 5.0
+
+targets:
+  LanWalkie:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    settings:
+      groups: [signing]
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kang.walkie
+        PRODUCT_NAME: LanWalkie
+        GENERATE_INFOPLIST_FILE: YES
+        ENABLE_PREVIEWS: YES
+    info:
+      path: LanWalkie/Info.plist
+      properties:
+        CFBundleDisplayName: 局域网对讲机
+        CFBundleIdentifier: com.kang.walkie
+        CFBundleVersion: 1
+        CFBundleShortVersionString: 1.0
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSMicrophoneUsageDescription: 用于对讲机按住说话功能
+        NSLocalNetworkUsageDescription: 用于在局域网内发现和加入对讲频道
+    sources:
+      - LanWalkie/LanWalkieApp.swift
+      - LanWalkie/WalkieEngine.swift
+      - path: LanWalkie/index.html
+        buildPhase: resources

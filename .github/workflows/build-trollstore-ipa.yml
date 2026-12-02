@@ -1,0 +1,32 @@
+name: Build IPA for TrollStore (iOS 15+, no signing needed)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: brew install xcodegen ldid
+
+      - name: Build fake-signed IPA for TrollStore
+        run: |
+          cd ios
+          bash build-trollstore.sh
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LanWalkie-TrollStore-IPA
+          path: ios/build/LanWalkie-TrollStore.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+# 使用说明（无需任何 Secrets / Apple 开发者账号）：
+# 1. 把项目 push 到任意 GitHub 仓库
+# 2. Actions 标签页 -> 本工作流 -> Run workflow
+# 3. 构建完成后下载 Artifact（LanWalkie-TrollStore-IPA）
+# 4. 解压得到 LanWalkie-TrollStore.ipa，传到 iPhone 用巨魔 TrollStore 安装
