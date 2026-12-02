@@ -194,10 +194,22 @@ private final class AudioPipeline {
 
     func prepare() {
         guard !prepared else { return }
+        configureSession()
         engine.attach(player)
         player.connect(to: engine.mainMixerNode, format: format)
         try? engine.start()
         prepared = true
+    }
+
+    /// 必须配置音频会话，否则真机上既采不到音也放不出声
+    private func configureSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord,
+                                 mode: .voiceChat,
+                                 options: [.defaultToSpeaker, .allowBluetooth])
+        try? session.setPreferredSampleRate(16000)
+        try? session.setPreferredIOBufferDuration(0.02)
+        try? session.setActive(true)
     }
 
     func startCapture(_ callback: @escaping (Data) -> Void) {
@@ -205,13 +217,15 @@ private final class AudioPipeline {
         captureCallback = callback
         let input = engine.inputNode
         let inputFormat = input.inputFormat(forBus: 0)
-        converter = AVAudioConverter(from: inputFormat, to: format)
+        // 无麦克风权限时采样率为 0，直接返回，避免 installTap 崩溃
+        guard inputFormat.sampleRate > 0, let conv = AVAudioConverter(from: inputFormat, to: format) else { return }
+        converter = conv
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             guard let self = self, let converter = self.converter,
                   let converted = AVAudioPCMBuffer(pcmFormat: self.format, frameCapacity: 1024) else { return }
             var err: NSError?
-            converter.convert(to: converted, error: &err) { _, status in
+            _ = converter.convert(to: converted, error: &err) { _, status in
                 status.pointee = .haveData
                 return buffer
             }
@@ -225,6 +239,7 @@ private final class AudioPipeline {
                 self.captureCallback?(frame)
             }
         }
+        if !engine.isRunning { try? engine.start() }
     }
 
     func stopCapture() {

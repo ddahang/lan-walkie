@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 
 @main
 struct LanWalkieApp: App {
@@ -22,6 +23,7 @@ struct ContentView: View {
     @State private var hostInput = ""
     @State private var activeSheet: ActiveSheet?
     @State private var pressing = false
+    @State private var micDenied = false
 
     var body: some View {
         GeometryReader { geo in
@@ -55,20 +57,31 @@ struct ContentView: View {
             .frame(width: geo.size.width)
         }
         .sheet(item: $activeSheet) { sheet in
-            switch sheet {
-            case .create:
+            if sheet == .create {
                 CreateSheet(pwd: $pwd) { password in
                     UserDefaults.standard.set(password, forKey: "walkie_pwd")
                     engine.setPassword(password)
                     engine.startHost(pwd: password, nick: nick)
                 }
-            case .join:
+            } else {
                 JoinSheet(host: $hostInput, pwd: $pwd) { ip, password in
                     UserDefaults.standard.set(password, forKey: "walkie_pwd")
                     engine.setPassword(password)
                     engine.join(host: ip, pwd: password, nick: nick)
                 }
             }
+        }
+        .onAppear(perform: requestMic)
+        .alert("需要麦克风权限", isPresented: $micDenied) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("请到 设置 → 隐私与安全性 → 麦克风 中允许「局域网对讲机」使用麦克风，否则无法对讲。")
+        }
+    }
+
+    private func requestMic() {
+        AVAudioSession.sharedInstance().requestRecordPermission { granted in
+            DispatchQueue.main.async { micDenied = !granted }
         }
     }
 

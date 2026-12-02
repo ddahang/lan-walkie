@@ -53,6 +53,8 @@ targets:
           - UIInterfaceOrientationPortrait
         NSMicrophoneUsageDescription: 用于对讲机按住说话功能
         NSLocalNetworkUsageDescription: 用于在局域网内发现和加入对讲频道
+        UIBackgroundModes:
+          - audio
 
 # 显式生成 scheme，避免 xcodebuild 找不到 scheme
 schemes:
