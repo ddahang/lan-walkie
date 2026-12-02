@@ -15,7 +15,12 @@ for tool in xcodegen ldid; do
 done
 
 echo "== 2/5 生成 Xcode 工程 =="
+xcodegen --version
 xcodegen generate --spec project.yml
+echo "--- 工程内容 ---"
+ls -1 LanWalkie.xcodeproj
+echo "--- 可用 scheme ---"
+xcodebuild -list -project LanWalkie.xcodeproj || true
 
 echo "== 3/5 编译（关闭代码签名） =="
 rm -rf build/trollstore build/derived
@@ -25,14 +30,10 @@ xcodebuild \
   -project LanWalkie.xcodeproj \
   -scheme LanWalkie \
   -configuration Release \
-  -sdk iphoneos \
   -destination 'generic/platform=iOS' \
   -derivedDataPath build/derived \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
-  CODE_SIGN_IDENTITY="" \
-  ARCHS=arm64 \
-  ONLY_ACTIVE_ARCH=NO \
   clean build 2>&1 | tee build-xcodebuild.log
 STATUS=${PIPESTATUS[0]}
 set -e

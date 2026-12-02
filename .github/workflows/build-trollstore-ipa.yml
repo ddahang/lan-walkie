@@ -3,6 +3,9 @@ name: Build IPA for TrollStore (iOS 16+)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     # 用通用标签，避免特定 runner 配置（如 macos-14-arm64-us-default）不可用导致排队失败
@@ -31,6 +34,20 @@ jobs:
           path: ios/build-xcodebuild.log
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Publish build log to repo on failure
+        if: failure()
+        run: |
+          if [ -f ios/build-xcodebuild.log ]; then
+            cp ios/build-xcodebuild.log build-xcodebuild.log
+          else
+            echo "no xcodebuild log produced" > build-xcodebuild.log
+          fi
+          git config user.name "ci-log-bot"
+          git config user.email "ci-log-bot@users.noreply.github.com"
+          git add -f build-xcodebuild.log
+          git commit -m "ci: build log from run ${{ github.run_number }} [skip ci]" || true
+          git push || echo "push failed, use artifact instead"
 
       - name: Upload IPA
         if: success()

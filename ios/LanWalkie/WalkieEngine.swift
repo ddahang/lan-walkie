@@ -166,7 +166,8 @@ final class WalkieEngine: ObservableObject {
         ]
         let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
         func sendOnce() {
-            guard let conn = NWConnection(host: "255.255.255.255", port: NWEndpoint.Port(rawValue: 56789)!, using: .udp) else { return }
+            // NWConnection(host:port:using:) 不是可选初始化器
+            let conn = NWConnection(host: "255.255.255.255", port: NWEndpoint.Port(rawValue: 56789)!, using: .udp)
             conn.stateUpdateHandler = { state in
                 if case .ready = state {
                     conn.send(content: data, completion: .contentProcessed { _ in conn.cancel() })
@@ -196,7 +197,7 @@ private final class AudioPipeline {
         guard !prepared else { return }
         configureSession()
         engine.attach(player)
-        player.connect(to: engine.mainMixerNode, format: format)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
         try? engine.start()
         prepared = true
     }
@@ -206,7 +207,7 @@ private final class AudioPipeline {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord,
                                  mode: .voiceChat,
-                                 options: [.defaultToSpeaker, .allowBluetooth])
+                                 options: [.defaultToSpeaker, .allowBluetoothHFP])
         try? session.setPreferredSampleRate(16000)
         try? session.setPreferredIOBufferDuration(0.02)
         try? session.setActive(true)
@@ -295,7 +296,7 @@ private final class UDPDiscoverer {
                       (json["app"] as? String) == "lan-walkie",
                       let name = json["name"] as? String,
                       let ch = json["ch"] as? String,
-                      let ip = Self.ipString(connection.remoteEndpoint) else { return }
+                      let ip = Self.ipString(connection.endpoint) else { return }
                 self?.onFound(ip, name, ch)
                 connection.cancel()
             }
@@ -471,13 +472,13 @@ private final class WalkieHost {
 
         switch type {
         case "hello":
-            guard let input = json["pwd"] as? String, sha256(input) == sha256(pwd) else {
+            guard let input = json["pwd"] as? String, Self.sha256(input) == Self.sha256(pwd) else {
                 sendFrame("{\"type\":\"auth-failed\",\"reason\":\"频道口令错误\"}", to: conn)
                 lock.unlock(); return
             }
             p.authed = true
             p.name = (json["name"] as? String ?? "设备").prefix(20).description
-            let ch = String(sha256(pwd).prefix(6)).uppercased()
+            let ch = String(Self.sha256(pwd).prefix(6)).uppercased()
             sendFrame("{\"type\":\"welcome\",\"id\":\(p.id),\"channel\":\"\(ch)\"}", to: conn)
             let msg = peersJSONLocked()
             for c in clients { sendFrame(msg, to: c.conn) }
