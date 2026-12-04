@@ -14,10 +14,10 @@ permissions:
 
 jobs:
   build:
-    # 固定 macos-15：其预装 Xcode 16.4（iOS 18 SDK）。
+    # 固定 macos-15-arm64：预装 Xcode 16.4（iOS 18 SDK）；arm64 队列比 intel 空闲。
     # 不用 macos-latest（会指向 Xcode 26 / iOS 26 SDK），因为用 iOS26 SDK 编译的包
     # 在 iOS 16.1.x 上安装/运行存在兼容风险。
-    runs-on: macos-15
+    runs-on: macos-15-arm64
     steps:
       - uses: actions/checkout@v5
 
