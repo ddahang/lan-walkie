@@ -8,10 +8,13 @@
 
     <application
         android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="局域网对讲机"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:usesCleartextTraffic="true"
+        android:theme="@style/Theme.Walkie">
         <activity
-            android:name=".MainActivity"
+            android:name=".ModeSelectActivity"
             android:exported="true"
             android:screenOrientation="portrait">
             <intent-filter>
@@ -19,5 +22,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".CreateChannelActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity
+            android:name=".JoinChannelActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity
+            android:name=".MainActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
     </application>
 </manifest>

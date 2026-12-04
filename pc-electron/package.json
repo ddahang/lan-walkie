@@ -1,0 +1,47 @@
+{
+  "name": "lan-walkie-electron",
+  "version": "1.9.0",
+  "description": "局域网对讲机 PC 单文件版",
+  "main": "main.js",
+  "author": "dingqh",
+  "scripts": {
+    "dist": "node sync-ui.js && electron-builder --win portable"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.dingqh.lanwalkie",
+    "productName": "LANWalkieTalkie",
+    "asar": true,
+    "directories": {
+      "output": "out2",
+      "buildResources": "."
+    },
+    "files": [
+      "main.js",
+      "public/**"
+    ],
+    "extraResources": [
+      { "from": "app.ico", "to": "app.ico" }
+    ],
+    "win": {
+      "icon": "app.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "LANWalkie-PC-Portable.exe"
+    }
+  }
+}

@@ -3,87 +3,185 @@ import AVFoundation
 import Network
 import CryptoKit
 
-// MARK: - 主引擎：客户端连接、音频收发、主机服务、UDP 发现
+// MARK: - 主引擎：客户端连接、VOX 声控、音频收发、主机服务、UDP 发现（与安卓 v1.9 对齐）
 final class WalkieEngine: ObservableObject {
+    // MARK: 常量（与安卓一致：16kHz PCM16，40ms/帧）
+    static let httpPort: UInt16 = 8080
+    static let beaconPort: UInt16 = 56789
+    static let frameBytes = 1280              // 640 样本 × 2 字节
+    private let voxTriggerFrames = 3          // 连续 3 帧有声(120ms)才触发
+    private let voxReleaseFrames = 15         // 连续 15 帧静音(600ms)释放话权
+    private let voxRetrySilence = 25          // 未获授权静音 1s 复位重试
+    private let voxPreMax = 6                 // 预缓冲 6 帧(240ms)补发首字
+
+    struct DiscoveredChannel: Identifiable, Equatable {
+        let ip: String
+        let name: String
+        let ch: String
+        var id: String { ip }
+    }
+
+    // MARK: UI 状态
     @Published var status = "未连接"
+    @Published var connected = false
+    @Published var channelLine = "—"
     @Published var peersText = "在线设备：-"
-    @Published var discovered: [String: String] = [:]   // IP -> 频道名
     @Published var talkText = ""
     @Published var isHost = false
-    @Published var channel = ""
+    @Published var addrText = "地址：—"
+    @Published var discovered: [DiscoveredChannel] = []
+    @Published var voxMode = false
+    @Published var voxSensitivity = 1
+    @Published var audioEnhance = true
+    /// 口令失效时通知 UI 回到加入页重新输入（值为服务器 IP）
+    @Published var reauthIp: String?
 
-    /// 是否已连上频道（供界面判断）
-    var connected: Bool { status == "已连接" }
-
+    // MARK: 内部状态（vox 相关被音频线程读写，必须持 stateLock）
+    private let stateLock = NSLock()
     private var ws: URLSessionWebSocketTask?
     private var host: WalkieHost?
     private var beaconTimer: Timer?
+    private var pingTimer: Timer?
     private var discoverer: UDPDiscoverer?
     private var audio = AudioPipeline()
     private var myId = 0
     private var talking = false
     private var currentTalkerId = -1
+    private var pwd = ""
+    private var nick = ""
+    private var channelName = ""
+    private var connectedHost = ""
+    private var closingByUser = false
+    private var captureActive = false
+    private var voxWantTalk = false
+    private var voxVoiceFrames = 0
+    private var voxSilenceFrames = 0
+    private var voxPreBuf: [Data] = []
 
-    func startHost(pwd: String, nick: String) {
-        disconnect()
-        currentPwd = pwd
-        isHost = true
-        channel = String(WalkieHost.sha256(pwd).prefix(6)).uppercased()
-        host = WalkieHost(pwd: pwd, nick: nick)
-        host?.start()
-        startBeacon(nick: nick)
-        connect(host: "127.0.0.1", pwd: pwd, nick: nick)
+    init() {
+        let d = UserDefaults.standard
+        voxMode = d.bool(forKey: "vox_mode")
+        voxSensitivity = min(max(d.object(forKey: "vox_sens") as? Int ?? 1, 0), 2)
+        audioEnhance = d.object(forKey: "audio_enhance") as? Bool ?? true
     }
 
-    func join(host ip: String, pwd: String, nick: String) {
-        disconnect()
-        currentPwd = pwd
-        discoverer = UDPDiscoverer { [weak self] ip, name, _ in
-            DispatchQueue.main.async { self?.discovered[ip] = name }
+    // MARK: - 主机模式（对齐安卓 startHost）
+    func startHost(pwd: String, nick: String, channelName: String) {
+        stopSession()
+        stateLock.lock()
+        self.pwd = pwd; self.nick = nick; self.channelName = channelName
+        closingByUser = false
+        stateLock.unlock()
+        DispatchQueue.main.async {
+            self.isHost = true
+            let ip = Self.lanIp()
+            self.addrText = ip.map { "http://\($0):\(Self.httpPort)" } ?? "未连接 WiFi"
         }
-        discoverer?.start()
-        connect(host: ip, pwd: pwd, nick: nick)
+        let h = WalkieHost(pwd: pwd)
+        host = h
+        h.start()
+        startBeacon()
+        connect(host: "127.0.0.1")
     }
 
-    func disconnect() {
-        ws?.cancel(with: .normalClosure, reason: nil)
-        ws = nil
+    // MARK: - 加入模式（对齐安卓 connect）
+    func join(host ip: String, pwd: String, nick: String) {
+        stopSession()
+        stateLock.lock()
+        self.pwd = pwd; self.nick = nick
+        connectedHost = ip
+        closingByUser = false
+        stateLock.unlock()
+        DispatchQueue.main.async {
+            self.isHost = false
+            self.addrText = "服务器：\(ip)"
+        }
+        connect(host: ip)
+    }
+
+    /// 彻底停止（停止服务 / 退出频道）
+    func stopSession() {
+        closeWebSocket()
         host?.stop(); host = nil
-        beaconTimer?.invalidate(); beaconTimer = nil
-        discoverer?.stop(); discoverer = nil
-        audio.stopCapture()
-        talking = false
+        DispatchQueue.main.async { self.beaconTimer?.invalidate(); self.beaconTimer = nil }
+        audio.stopCapture(); captureActive = false
+        stateLock.lock()
+        talking = false; currentTalkerId = -1
+        voxWantTalk = false; voxVoiceFrames = 0; voxSilenceFrames = 0
+        voxPreBuf.removeAll()
+        stateLock.unlock()
         publishStatus("未连接")
         publishPeers("在线设备：-", talk: "")
+        DispatchQueue.main.async {
+            self.connected = false
+            self.channelLine = "—"
+        }
     }
 
-    private func connect(host: String, pwd: String, nick: String) {
-        guard let url = URL(string: "ws://\(host):8080") else { return }
+    /// 普通断开（口令失效等），不提示连接失败
+    private func disconnectInternal() {
+        closeWebSocket()
+        audio.stopCapture(); captureActive = false
+        stateLock.lock()
+        talking = false; currentTalkerId = -1
+        voxWantTalk = false; voxVoiceFrames = 0; voxSilenceFrames = 0
+        voxPreBuf.removeAll()
+        stateLock.unlock()
+        publishStatus("未连接")
+        publishPeers("在线设备：-", talk: "")
+        DispatchQueue.main.async { self.connected = false }
+    }
+
+    private func closeWebSocket() {
+        stateLock.lock(); closingByUser = true; let task = ws; ws = nil; stateLock.unlock()
+        task?.cancel(with: .normalClosure, reason: nil)
+        // Timer invalidate 必须回到创建它的主线程
+        DispatchQueue.main.async { self.pingTimer?.invalidate(); self.pingTimer = nil }
+        // 500ms 后恢复错误上报，避免异步回调误报（对齐安卓）
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self = self else { return }
+            self.stateLock.lock(); self.closingByUser = false; self.stateLock.unlock()
+        }
+    }
+
+    // MARK: - WebSocket 客户端
+    private func connect(host h: String) {
+        guard let url = URL(string: "ws://\(h):\(Self.httpPort)") else { return }
         let task = URLSession.shared.webSocketTask(with: url)
+        stateLock.lock(); ws = task; stateLock.unlock()
         task.resume()
-        ws = task
         sendJSON(["type": "hello", "name": nick, "pwd": pwd])
         publishStatus("连接中…")
+        // 每 5s 心跳，防止空闲连接被中间设备断开（对齐安卓 pingInterval）
+        DispatchQueue.main.async {
+            self.pingTimer?.invalidate()
+            self.pingTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+                self?.ws?.sendPing(pongReceiveHandler: { _ in })
+            }
+        }
         receiveLoop()
     }
 
     private func receiveLoop() {
-        ws?.receive { [weak self] result in
+        stateLock.lock(); let task = ws; stateLock.unlock()
+        task?.receive { [weak self] result in
             guard let self = self else { return }
             switch result {
             case .success(let message):
                 switch message {
-                case .string(let text):
-                    self.handle(text)
-                case .data(let data):
-                    self.audio.play(data)
-                @unknown default:
-                    break
+                case .string(let text): self.handle(text)
+                case .data(let data): self.audio.play(data)
+                @unknown default: break
                 }
+                self.receiveLoop()
             case .failure:
-                self.publishStatus("连接失败")
+                self.stateLock.lock(); let userClose = self.closingByUser; self.stateLock.unlock()
+                if !userClose {
+                    self.publishStatus("连接失败")
+                    self.publishPeers("在线设备：-", talk: "")
+                    DispatchQueue.main.async { self.connected = false }
+                }
             }
-            self.receiveLoop()
         }
     }
 
@@ -94,80 +192,223 @@ final class WalkieEngine: ObservableObject {
               let type = json["type"] as? String else { return }
         switch type {
         case "welcome":
-            myId = json["id"] as? Int ?? 0
-            publishStatus("已连接")
-            publishPeers(peersText, talk: "")
+            let my = json["id"] as? Int ?? 0
+            let selfName = json["self"] as? String ?? nick
+            let ch = json["channel"] as? String ?? ""
+            stateLock.lock(); myId = my; stateLock.unlock()
+            DispatchQueue.main.async {
+                self.channelLine = "频道 \(ch) · 我：\(selfName)"
+                self.connected = true
+                self.status = "已连接"
+            }
+            // 声控模式连接后常开采集（对齐安卓 setConnected）
+            stateLock.lock(); let vox = voxMode; stateLock.unlock()
+            if vox { startCapture() }
         case "auth-failed":
-            publishStatus(json["reason"] as? String ?? "口令错误")
-            disconnect()
+            let reason = json["reason"] as? String ?? "频道口令错误"
+            stateLock.lock(); let h = connectedHost; stateLock.unlock()
+            if !h.isEmpty && h != "127.0.0.1" {
+                UserDefaults.standard.removeObject(forKey: "pwd_\(h)")
+            }
+            publishStatus(reason)
+            disconnectInternal()
+            DispatchQueue.main.async { self.reauthIp = h.isEmpty ? nil : h }
         case "peers":
             let arr = (json["peers"] as? [[String: Any]]) ?? []
-            let text = arr.map { p -> String in
+            stateLock.lock()
+            let my = myId, cur = currentTalkerId
+            stateLock.unlock()
+            let names = arr.map { p -> String in
                 let id = p["id"] as? Int ?? -1
                 let name = p["name"] as? String ?? "?"
-                if id == myId { return "我（\(name)）" }
-                if id == currentTalkerId { return "📣\(name)" }
+                if id == my { return "我（\(name)）" }
+                if id == cur { return "📣\(name)" }
                 return name
-            }.joined(separator: "  ")
-            publishPeers("在线 \(arr.count) 台：" + text, talk: talkText)
+            }
+            publishPeers("在线 \(arr.count) 台：" + names.joined(separator: "  "), talk: nil)
         case "talk-granted":
+            stateLock.lock()
             talking = true
-            publishPeers(peersText, talk: "（我）讲话中…")
-            audio.startCapture { [weak self] frame in self?.sendData(frame) }
+            let vox = voxMode
+            let pre = vox ? voxPreBuf : []
+            if vox { voxPreBuf.removeAll() }
+            stateLock.unlock()
+            if vox {
+                // 声控：补发首字——把触发前的预缓冲一次性发出
+                for f in pre { sendData(f) }
+            } else {
+                startCapture()
+            }
+            publishTalk(vox ? "🎤 声控发言中…" : "（我）讲话中…")
         case "talk-start":
-            currentTalkerId = json["id"] as? Int ?? -1
-            publishPeers(peersText, talk: "\(json["name"] as? String ?? "") 讲话中…")
+            let id = json["id"] as? Int ?? -1
+            let name = json["name"] as? String ?? ""
+            stateLock.lock(); currentTalkerId = id; stateLock.unlock()
+            publishTalk("📣 \(name) 讲话中…")
         case "talk-end":
-            currentTalkerId = -1
-            publishPeers(peersText, talk: "")
+            stateLock.lock(); currentTalkerId = -1; stateLock.unlock()
+            publishTalk("")
         case "talk-busy":
-            publishPeers(peersText, talk: "信道占用：\(json["talker"] as? String ?? "")")
+            stateLock.lock(); voxWantTalk = false; stateLock.unlock()
+            publishTalk("")
+            DispatchQueue.main.async {
+                self.talkText = ""
+            }
+            showToast?("信道占用：\(json["talker"] as? String ?? "") 正在讲话")
         default:
             break
         }
     }
 
-    // MARK: PTT
+    /// UI 注入的 toast 回调（主线程）
+    var showToast: ((String) -> Void)?
+
+    // MARK: - PTT / VOX
+    /// PTT 按下（声控模式=长按强制说话）：申请话权
     func pttDown() {
-        guard ws != nil, !talking else { return }
-        audio.prepare()
+        stateLock.lock()
+        guard connected, !talking, !voxWantTalk else { stateLock.unlock(); return }
+        voxWantTalk = true
         sendJSON(["type": "talk-start"])
+        stateLock.unlock()
     }
 
-    func pttUp() {
-        guard talking else { return }
-        talking = false
-        audio.stopCapture()
-        sendJSON(["type": "talk-end"])
-        publishPeers(peersText, talk: "")
+    /// PTT 松开
+    func pttUp() { stopTalk() }
+
+    private func stopTalk() {
+        stateLock.lock()
+        if talking {
+            talking = false
+            sendJSON(["type": "talk-end"])
+        }
+        voxWantTalk = false
+        voxSilenceFrames = 0; voxVoiceFrames = 0
+        voxPreBuf.removeAll()
+        let vox = voxMode
+        stateLock.unlock()
+        if !vox { audio.stopCapture(); captureActive = false } // PTT 模式释放采集；声控常开不释放
+        publishTalk("")
     }
 
-    private func sendJSON(_ obj: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: obj),
-              let text = String(data: data, encoding: .utf8) else { return }
-        ws?.send(.string(text)) { _ in }
+    /// 切换声控/按住模式（主线程调用，对齐安卓 btnMode）
+    func setVoxMode(_ on: Bool) {
+        stopTalk()
+        audio.stopCapture(); captureActive = false
+        stateLock.lock()
+        voxMode = on
+        voxWantTalk = false; voxSilenceFrames = 0; voxVoiceFrames = 0
+        voxPreBuf.removeAll()
+        stateLock.unlock()
+        UserDefaults.standard.set(on, forKey: "vox_mode")
+        if on && connected { startCapture() } // 切到声控：常开采集
     }
 
-    private func sendData(_ data: Data) {
-        ws?.send(.data(data)) { _ in }
+    func setVoxSensitivity(_ s: Int) {
+        stateLock.lock(); voxSensitivity = min(max(s, 0), 2); stateLock.unlock()
+        UserDefaults.standard.set(voxSensitivity, forKey: "vox_sens")
     }
 
-    private func publishStatus(_ s: String) { DispatchQueue.main.async { self.status = s } }
-    private func publishPeers(_ p: String, talk: String) {
-        DispatchQueue.main.async { self.peersText = p; self.talkText = talk }
+    func setAudioEnhance(_ on: Bool) {
+        audioEnhance = on
+        UserDefaults.standard.set(on, forKey: "audio_enhance")
+        audio.setEnhance(on)
     }
 
-    // MARK: UDP 广播（主机宣告）
-    private func startBeacon(nick: String) {
+    /// 音频线程每 40ms 回调一帧（PCM16 16kHz mono）
+    private func onCapturedFrame(_ frame: Data) {
+        stateLock.lock()
+        let vox = voxMode
+        if !vox {
+            if talking { sendData(frame) } // PTT：拿到话权就原样转发
+            stateLock.unlock(); return
+        }
+        // ---- 声控 VAD：本帧能量（RMS）----
+        let rms = Self.rms16(frame)
+        let loud = rms > Self.voxThreshold(voxSensitivity)
+        if loud { voxVoiceFrames += 1; voxSilenceFrames = 0 } else { voxSilenceFrames += 1; voxVoiceFrames = 0 }
+        voxPreBuf.append(frame)
+        if voxPreBuf.count > voxPreMax { voxPreBuf.removeFirst(voxPreBuf.count - voxPreMax) }
+        if talking {
+            sendData(frame)
+            if voxSilenceFrames >= voxReleaseFrames {
+                talking = false
+                voxWantTalk = false
+                voxSilenceFrames = 0
+                sendJSON(["type": "talk-end"])
+                publishTalk("")
+            }
+        } else if voxWantTalk {
+            // 已申请等待授权期间也转发（减少首字延迟）；杂音帧由服务端仲裁拦截
+            sendData(frame)
+            if voxSilenceFrames >= voxRetrySilence { voxWantTalk = false }
+        } else if currentTalkerId < 0 && voxVoiceFrames >= voxTriggerFrames {
+            voxWantTalk = true
+            sendJSON(["type": "talk-start"])
+        }
+        stateLock.unlock()
+    }
+
+    /// 灵敏度档位对应的 RMS 阈值（PCM16 幅值 0~32767）
+    static func voxThreshold(_ sens: Int) -> Double {
+        switch sens {
+        case 0: return 900   // 低灵敏：安静环境，需较大声
+        case 2: return 260   // 高灵敏：嘈杂/外放，轻声也触发
+        default: return 500  // 中：推荐
+        }
+    }
+
+    static func rms16(_ data: Data) -> Double {
+        let n = data.count / 2
+        guard n > 0 else { return 0 }
+        var sum = 0.0
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            for i in 0..<n {
+                let v = Int16(bitPattern: UInt16(raw[i * 2 + 1]) << 8 | UInt16(raw[i * 2]))
+                let d = Double(v)
+                sum += d * d
+            }
+        }
+        return (sum / Double(n)).squareRoot()
+    }
+
+    // MARK: - 采集启停
+    private func startCapture() {
+        guard !captureActive else { return }
+        captureActive = true
+        audio.startCapture { [weak self] frame in
+            self?.onCapturedFrame(frame)
+        }
+    }
+
+    // MARK: - UDP 发现（加入页用，页面级生命周期）
+    func startDiscovering() {
+        guard discoverer == nil else { return }
+        discoverer = UDPDiscoverer { [weak self] ip, name, ch in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                if !self.discovered.contains(where: { $0.ip == ip }) {
+                    self.discovered.append(DiscoveredChannel(ip: ip, name: name, ch: ch))
+                }
+            }
+        }
+        discoverer?.start()
+    }
+
+    func stopDiscovering() { discoverer?.stop(); discoverer = nil }
+    func resetDiscovery() { DispatchQueue.main.async { self.discovered = [] } }
+
+    // MARK: - UDP 广播信标（主机宣告）
+    private func startBeacon() {
         let payload: [String: Any] = [
-            "app": "lan-walkie", "port": 8080,
-            "ch": String(WalkieHost.sha256(currentPwd).prefix(6)).uppercased(),
-            "name": "\(nick)-主机"
+            "app": "lan-walkie",
+            "port": Int(Self.httpPort),
+            "ch": String(WalkieHost.sha256(pwd).prefix(6)).uppercased(),
+            "name": channelName.isEmpty ? "\(nick)的频道" : channelName,
         ]
         let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
         func sendOnce() {
-            // NWConnection(host:port:using:) 不是可选初始化器
-            let conn = NWConnection(host: "255.255.255.255", port: NWEndpoint.Port(rawValue: 56789)!, using: .udp)
+            let conn = NWConnection(host: "255.255.255.255", port: NWEndpoint.Port(rawValue: Self.beaconPort)!, using: .udp)
             conn.stateUpdateHandler = { state in
                 if case .ready = state {
                     conn.send(content: data, completion: .contentProcessed { _ in conn.cancel() })
@@ -179,11 +420,53 @@ final class WalkieEngine: ObservableObject {
         beaconTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in sendOnce() }
     }
 
-    private var currentPwd = ""
-    func setPassword(_ pwd: String) { currentPwd = pwd }
+    // MARK: - 发送
+    private func sendJSON(_ obj: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let text = String(data: data, encoding: .utf8) else { return }
+        ws?.send(.string(text)) { _ in }
+    }
+
+    private func sendData(_ data: Data) {
+        ws?.send(.data(data)) { _ in }
+    }
+
+    private func publishStatus(_ s: String) { DispatchQueue.main.async { self.status = s } }
+    private func publishTalk(_ t: String) { DispatchQueue.main.async { self.talkText = t } }
+    private func publishPeers(_ p: String, talk: String?) {
+        DispatchQueue.main.async {
+            self.peersText = p
+            if let t = talk { self.talkText = t }
+        }
+    }
+
+    // MARK: - 本机局域网 IPv4
+    static func lanIp() -> String? {
+        var result: String?
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0 else { return nil }
+        defer { freeifaddrs(ifaddr) }
+        var ptr = ifaddr
+        while let p = ptr {
+            let ifa = p.pointee
+            if let sa = ifa.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &hostBuf, socklen_t(hostBuf.count),
+                               nil, 0, NI_NUMERICHOST) == 0 {
+                    let s = String(cString: hostBuf)
+                    if s.hasPrefix("192.168.") || s.hasPrefix("10.") || s.hasPrefix("172.") {
+                        result = s
+                        break
+                    }
+                }
+            }
+            ptr = p.pointee.ifa_next
+        }
+        return result
+    }
 }
 
-// MARK: - 音频管线：16kHz PCM16 采集/播放
+// MARK: - 音频管线：16kHz PCM16 采集（VAD 帧回调）/ 播放（可选缓冲防堆积）
 private final class AudioPipeline {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -192,6 +475,14 @@ private final class AudioPipeline {
     private var accumulator = Data()
     private var captureCallback: ((Data) -> Void)?
     private var prepared = false
+    private var enhance = UserDefaults.standard.object(forKey: "audio_enhance") as? Bool ?? true
+    private let pendingLock = NSLock()
+    private var pendingFrames = 0
+
+    func setEnhance(_ on: Bool) {
+        enhance = on
+        try? AVAudioSession.sharedInstance().setMode(on ? .voiceChat : .default)
+    }
 
     func prepare() {
         guard !prepared else { return }
@@ -206,7 +497,7 @@ private final class AudioPipeline {
     private func configureSession() {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord,
-                                 mode: .voiceChat,
+                                 mode: enhance ? .voiceChat : .default,
                                  options: [.defaultToSpeaker, .allowBluetoothHFP])
         try? session.setPreferredSampleRate(16000)
         try? session.setPreferredIOBufferDuration(0.02)
@@ -234,9 +525,9 @@ private final class AudioPipeline {
             let byteCount = Int(converted.frameLength) * 2
             guard byteCount > 0 else { return }
             self.accumulator.append(Data(bytes: channel, count: byteCount))
-            while self.accumulator.count >= 1280 {
-                let frame = Data(self.accumulator.prefix(1280))
-                self.accumulator.removeFirst(1280)
+            while self.accumulator.count >= Self.frameBytes {
+                let frame = Data(self.accumulator.prefix(Self.frameBytes))
+                self.accumulator.removeFirst(Self.frameBytes)
                 self.captureCallback?(frame)
             }
         }
@@ -259,12 +550,20 @@ private final class AudioPipeline {
                 memcpy(dst, src, data.count)
             }
         }
-        player.scheduleBuffer(buffer, completionHandler: nil)
+        // 增强模式：排队积压超过 ~1.2s（30 帧）丢弃新帧，防止延迟越播越大
+        pendingLock.lock()
+        if enhance && pendingFrames > 30 { pendingLock.unlock(); return }
+        pendingFrames += 1
+        pendingLock.unlock()
+        player.scheduleBuffer(buffer) { [weak self] in
+            guard let self = self else { return }
+            self.pendingLock.lock(); self.pendingFrames -= 1; self.pendingLock.unlock()
+        }
         if !player.isPlaying { player.play() }
     }
 }
 
-// MARK: - UDP 发现（客户端）
+// MARK: - UDP 发现（客户端，监听 56789 广播）
 private final class UDPDiscoverer {
     private var listener: NWListener?
     private let onFound: (String, String, String) -> Void
@@ -272,33 +571,29 @@ private final class UDPDiscoverer {
     static func ipString(_ endpoint: NWEndpoint?) -> String? {
         guard case .hostPort(let host, _)? = endpoint else { return nil }
         switch host {
-        case .ipv4(let addr):
-            return "\(addr)"
-        case .ipv6(let addr):
-            return "\(addr)"
-        case .name(let name, _):
-            return name
-        @unknown default:
-            return nil
+        case .ipv4(let addr): return "\(addr)"
+        case .ipv6(let addr): return "\(addr)"
+        case .name(let name, _): return name
+        @unknown default: return nil
         }
     }
 
     init(onFound: @escaping (String, String, String) -> Void) { self.onFound = onFound }
 
     func start() {
-        listener = try? NWListener(using: .udp, on: NWEndpoint.Port(rawValue: 56789)!)
+        listener = try? NWListener(using: .udp, on: NWEndpoint.Port(rawValue: WalkieEngine.beaconPort)!)
         listener?.newConnectionHandler = { [weak self] connection in
             connection.start(queue: .global())
             connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
+                defer { connection.cancel() }
                 guard let data = data,
                       let obj = try? JSONSerialization.jsonObject(with: data),
                       let json = obj as? [String: Any],
                       (json["app"] as? String) == "lan-walkie",
-                      let name = json["name"] as? String,
-                      let ch = json["ch"] as? String,
                       let ip = Self.ipString(connection.endpoint) else { return }
+                let name = json["name"] as? String ?? "未命名频道"
+                let ch = json["ch"] as? String ?? ""
                 self?.onFound(ip, name, ch)
-                connection.cancel()
             }
         }
         listener?.start(queue: .global())
@@ -307,11 +602,10 @@ private final class UDPDiscoverer {
     func stop() { listener?.cancel(); listener = nil }
 }
 
-// MARK: - 内嵌主机：轻量 WebSocket 服务端（同 Node 协议）
+// MARK: - 内嵌主机：轻量 WebSocket 服务端（同安卓/PC 协议）+ 网页托管
 private final class WalkieHost {
     private var listener: NWListener?
     private let pwd: String
-    private let nick: String
     private let lock = NSLock()
     private var clients: [Peer] = []
     private var talker: Peer?
@@ -325,7 +619,7 @@ private final class WalkieHost {
         init(_ conn: NWConnection) { self.conn = conn }
     }
 
-    init(pwd: String, nick: String) { self.pwd = pwd; self.nick = nick }
+    init(pwd: String) { self.pwd = pwd }
 
     static func sha256(_ s: String) -> String {
         let digest = SHA256.hash(data: Data(s.utf8))
@@ -333,7 +627,7 @@ private final class WalkieHost {
     }
 
     func start() {
-        listener = try? NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: 8080)!)
+        listener = try? NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: WalkieEngine.httpPort)!)
         listener?.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
         listener?.start(queue: .global())
     }
@@ -360,7 +654,7 @@ private final class WalkieHost {
             let requestLine = lines.first ?? ""
             let html = Bundle.main.url(forResource: "index", withExtension: "html")
                 .flatMap { try? String(contentsOf: $0) } ?? "<h1>walkie</h1>"
-            if requestLine.hasPrefix("GET / ") {
+            if requestLine.hasPrefix("GET / ") || requestLine.hasPrefix("GET /index.html") {
                 let body = html.data(using: .utf8)!
                 let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".data(using: .utf8)! + body
                 conn.send(content: resp, completion: .contentProcessed { _ in conn.cancel() })
@@ -392,34 +686,34 @@ private final class WalkieHost {
     // 解析客户端掩码帧
     private static func parseFrame(_ buf: inout Data) -> (opcode: UInt8, payload: Data)? {
         guard buf.count >= 2 else { return nil }
-        let b0 = buf[0], b1 = buf[1]
+        let b0 = buf[buf.startIndex], b1 = buf[buf.startIndex + 1]
         let opcode = b0 & 0x0F
         let masked = (b1 & 0x80) != 0
         var len = Int(b1 & 0x7F)
         var offset = 2
         if len == 126 {
             guard buf.count >= offset + 2 else { return nil }
-            len = Int(buf[offset]) << 8 | Int(buf[offset + 1]); offset += 2
+            len = Int(buf[buf.startIndex + offset]) << 8 | Int(buf[buf.startIndex + offset + 1]); offset += 2
         } else if len == 127 {
             guard buf.count >= offset + 8 else { return nil }
             var v = 0
-            for i in 0..<8 { v = (v << 8) | Int(buf[offset + i]) }
+            for i in 0..<8 { v = (v << 8) | Int(buf[buf.startIndex + offset + i]) }
             len = v; offset += 8
         }
         let maskLen = masked ? 4 : 0
         guard buf.count >= offset + maskLen + len else { return nil }
-        var payload = Data(buf[offset + maskLen ..< offset + maskLen + len])
+        var payload = Data(buf[(buf.startIndex + offset + maskLen) ..< (buf.startIndex + offset + maskLen + len)])
         if masked {
-            let key = [UInt8](buf[offset ..< offset + 4])
+            let key = [UInt8](buf[(buf.startIndex + offset) ..< (buf.startIndex + offset + 4)])
             for i in 0..<payload.count { payload[i] ^= key[i % 4] }
         }
-        buf.removeSubrange(0 ..< offset + maskLen + len)
+        buf.removeSubrange(buf.startIndex ..< buf.startIndex + offset + maskLen + len)
         return (opcode, payload)
     }
 
-    private func sendFrame(_ text: String, to conn: NWConnection) {
-        let body = Data(text.utf8)
-        conn.send(content: Self.frame(opcode: 0x81, payload: body), completion: .contentProcessed { _ in })
+    private func sendJSON(_ obj: [String: Any], to conn: NWConnection) {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+        conn.send(content: Self.frame(opcode: 0x1, payload: data), completion: .contentProcessed { _ in })
     }
 
     private static func frame(opcode: UInt8, payload: Data) -> Data {
@@ -438,16 +732,18 @@ private final class WalkieHost {
         return out
     }
 
-    // 调用方必须已持有 lock（避免 NSLock 重入死锁）
-    private func peersJSONLocked() -> String {
+    // 调用方必须已持有 lock
+    private func peersObjLocked() -> [String: Any] {
         let arr = clients.map { ["id": $0.id, "name": $0.name] as [String: Any] }
-        let obj: [String: Any] = ["type": "peers", "peers": arr]
-        return (try? JSONSerialization.data(withJSONObject: obj)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        return ["type": "peers", "peers": arr]
     }
 
-    private func broadcast(_ text: String, exclude: Peer? = nil) {
+    private func broadcastJSON(_ obj: [String: Any], exclude: Peer? = nil) {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
         lock.lock(); let list = clients; lock.unlock()
-        for p in list where p !== exclude { sendFrame(text, to: p.conn) }
+        for p in list where p !== exclude {
+            p.conn.send(content: Self.frame(opcode: 0x1, payload: data), completion: .contentProcessed { _ in })
+        }
     }
 
     private func handle(_ frame: (opcode: UInt8, payload: Data), _ conn: NWConnection) {
@@ -458,7 +754,7 @@ private final class WalkieHost {
         }
         guard let p = peer else { lock.unlock(); return }
 
-        if frame.opcode == 0x2 { // binary
+        if frame.opcode == 0x2 { // binary 音频
             if talker === p {
                 let data = Self.frame(opcode: 0x2, payload: frame.payload)
                 for c in clients where c !== p { c.conn.send(content: data, completion: .contentProcessed { _ in }) }
@@ -472,32 +768,29 @@ private final class WalkieHost {
 
         switch type {
         case "hello":
-            guard let input = json["pwd"] as? String, Self.sha256(input) == Self.sha256(pwd) else {
-                sendFrame("{\"type\":\"auth-failed\",\"reason\":\"频道口令错误\"}", to: conn)
+            guard let input = json["pwd"] as? String, WalkieHost.sha256(input) == WalkieHost.sha256(pwd) else {
+                sendJSON(["type": "auth-failed", "reason": "频道口令错误"], to: conn)
                 lock.unlock(); return
             }
             p.authed = true
             p.name = (json["name"] as? String ?? "设备").prefix(20).description
             let ch = String(Self.sha256(pwd).prefix(6)).uppercased()
-            sendFrame("{\"type\":\"welcome\",\"id\":\(p.id),\"channel\":\"\(ch)\"}", to: conn)
-            let msg = peersJSONLocked()
-            for c in clients { sendFrame(msg, to: c.conn) }
+            sendJSON(["type": "welcome", "id": p.id, "self": p.name, "channel": ch], to: conn)
+            let msg = peersObjLocked()
+            for c in clients { sendJSON(msg, to: c.conn) }
         case "talk-start":
             guard p.authed else { break }
             if talker == nil {
                 talker = p
-                sendFrame("{\"type\":\"talk-granted\"}", to: conn)
-                let msg = Self.frame(opcode: 0x1, payload: Data("{\"type\":\"talk-start\",\"id\":\(p.id),\"name\":\"\(p.name)\"}".utf8))
-                for c in clients where c !== p { c.conn.send(content: msg, completion: .contentProcessed { _ in }) }
+                sendJSON(["type": "talk-granted"], to: conn)
+                broadcastJSON(["type": "talk-start", "id": p.id, "name": p.name], exclude: p)
             } else {
-                let name = talker?.name ?? "?"
-                sendFrame("{\"type\":\"talk-busy\",\"talker\":\"\(name)\"}", to: conn)
+                sendJSON(["type": "talk-busy", "talker": talker?.name ?? "?"], to: conn)
             }
         case "talk-end":
             if talker === p {
                 talker = nil
-                let msg = Self.frame(opcode: 0x1, payload: Data("{\"type\":\"talk-end\",\"id\":\(p.id)}".utf8))
-                for c in clients where c !== p { c.conn.send(content: msg, completion: .contentProcessed { _ in }) }
+                broadcastJSON(["type": "talk-end", "id": p.id])
             }
         default:
             break

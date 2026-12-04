@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- AppCompatActivity 必须使用 Theme.AppCompat 派生主题，否则启动即抛
+         IllegalStateException: You need to use a Theme.AppCompat theme -->
+    <style name="Theme.Walkie" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorPrimary">#2ECC71</item>
+        <item name="colorPrimaryDark">#12161C</item>
+        <item name="colorAccent">#2ECC71</item>
+        <item name="android:windowBackground">#12161C</item>
+        <item name="android:statusBarColor">#12161C</item>
+        <item name="android:navigationBarColor">#12161C</item>
+        <item name="alertDialogTheme">@style/Theme.Walkie.Dialog</item>
+    </style>
+
+    <!-- 深色弹窗：避免灰底白字 -->
+    <style name="Theme.Walkie.Dialog" parent="Theme.AppCompat.Dialog.Alert">
+        <item name="android:background">#18243A</item>
+        <item name="android:windowBackground">#18243A</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:textColorPrimary">#FFFFFF</item>
+        <item name="textColorAlertDialogListItem">#FFFFFF</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Walkie.Button</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Walkie.Button</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Walkie.Button</item>
+    </style>
+
+    <style name="Walkie.Button" parent="Widget.AppCompat.Button.ButtonBar.AlertDialog">
+        <item name="android:textColor">#33C6F4</item>
+    </style>
+</resources>

@@ -5,310 +5,405 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>局域网对讲机</title>
 <style>
-  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  :root {
+    --bg:#0D1321; --card:#18243A; --line:#2A3A55; --cyan:#33C6F4;
+    --green:#2ECC71; --text:#FFFFFF; --muted:#8A93A8; --dim:#5A6272; --danger:#FF9B9B;
+  }
   body {
-    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
-    background: #12161c; color: #e8eaed;
-    min-height: 100vh; display: flex; flex-direction: column; align-items: center;
-    padding: 24px 16px; user-select: none;
+    font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+    background:var(--bg); color:var(--text); min-height:100vh; user-select:none;
   }
-  h1 { font-size: 20px; font-weight: 600; letter-spacing: 4px; margin-bottom: 4px; }
-  .subtitle { font-size: 12px; color: #8a919c; margin-bottom: 24px; }
-  .card {
-    width: 100%; max-width: 380px; background: #1a2029; border-radius: 14px;
-    padding: 16px; margin-bottom: 16px; border: 1px solid #2a323e;
+  .app {
+    width:100%; max-width:440px; min-height:100vh; margin:0 auto;
+    padding:24px 16px calc(24px + env(safe-area-inset-bottom));
+    display:flex; flex-direction:column;
   }
-  .row { display: flex; gap: 8px; align-items: center; }
-  input[type=text] {
-    flex: 1; background: #12161c; border: 1px solid #2a323e; border-radius: 8px;
-    padding: 10px 12px; color: #e8eaed; font-size: 14px; outline: none; min-width: 0;
-  }
-  input[type=text]:focus { border-color: #3d8bfd; }
-  button {
-    background: #2456a6; border: none; border-radius: 8px; color: #fff;
-    padding: 10px 16px; font-size: 14px; cursor: pointer;
-  }
-  button:disabled { opacity: .45; cursor: default; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: #6b7280; display: inline-block; margin-right: 6px; }
-  .dot.on { background: #2ecc71; box-shadow: 0 0 6px #2ecc71; }
-  .status { font-size: 13px; color: #aab2bd; display: flex; align-items: center; }
-  .peers { font-size: 13px; color: #aab2bd; margin-top: 8px; line-height: 1.7; }
-  .peers .me { color: #3d8bfd; }
-  .peers .talking { color: #2ecc71; font-weight: 600; }
-  .ptt-wrap { margin-top: 8px; display: flex; flex-direction: column; align-items: center; }
+  header { text-align:center; margin-bottom:20px; }
+  h1 { font-size:20px; font-weight:700; letter-spacing:3px; }
+  .subtitle { font-size:11px; color:var(--muted); letter-spacing:1px; margin-top:6px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:12px; }
+  .status-row { display:flex; align-items:center; gap:10px; }
+  .dot { width:12px; height:12px; border-radius:50%; background:#6B7280; flex:none; }
+  .dot.on { background:var(--green); box-shadow:0 0 8px rgba(46,204,113,.7); }
+  .status { flex:1; font-size:15px; color:#AAB2C5; }
+  .btn { background:var(--card); border:1px solid var(--line); border-radius:10px; color:var(--cyan); padding:8px 12px; font-size:13px; cursor:pointer; }
+  .btn:active { opacity:.7; }
+  .btn.danger { color:var(--danger); }
+  .channel { margin-top:10px; font-size:14px; color:var(--cyan); }
+  .peers { margin-top:4px; font-size:13px; color:var(--muted); line-height:1.6; }
+  .peers .me { color:var(--cyan); }
+  .peers .talking { color:var(--green); font-weight:600; }
+  .info-label { font-size:12px; color:var(--muted); }
+  .info-value { font-size:15px; font-weight:700; margin-top:8px; cursor:pointer; word-break:break-all; }
+  .info-value.addr { color:var(--cyan); }
+  .info-value.pwd { color:var(--text); margin-top:6px; }
+  .info-value:active { opacity:.7; }
+  .talk { text-align:center; font-size:16px; font-weight:700; min-height:24px; margin:16px 0; color:transparent; }
+  .talk.show { color:var(--green); }
+  .talk.me { color:#FF8A80; }
+  .mode-row { display:flex; gap:10px; justify-content:center; margin:14px 0 2px; }
+  .mode-row .btn { font-size:12px; padding:7px 12px; }
+  #btnMode.on { color:var(--green); border-color:var(--green); }
+  #btnSens { color:#FFB86B; }
+  .ptt-wrap { flex:1; display:flex; align-items:center; justify-content:center; min-height:240px; }
   #ptt {
-    width: 170px; height: 170px; border-radius: 50%;
-    background: radial-gradient(circle at 35% 30%, #35c26b, #1d8a45 70%);
-    border: 6px solid #0e1a12; color: #fff; font-size: 26px; font-weight: 700;
-    letter-spacing: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.5);
-    touch-action: none;
+    width:230px; height:230px; border-radius:50%; background:var(--card);
+    border:3px solid var(--cyan); color:var(--text); font-size:22px; font-weight:700;
+    box-shadow:0 0 0 8px rgba(51,198,244,.08), inset 0 0 40px rgba(51,198,244,.06);
+    touch-action:none; cursor:pointer;
   }
-  #ptt:disabled { background: #2a323e; border-color: #12161c; color: #6b7280; box-shadow: none; }
-  #ptt.active {
-    background: radial-gradient(circle at 35% 30%, #ff5f52, #c62828 70%);
-    box-shadow: 0 0 30px rgba(230,60,50,.55), 0 8px 24px rgba(0,0,0,.5);
-    transform: scale(.96);
-  }
-  #talkState { margin-top: 14px; font-size: 14px; color: #8a919c; min-height: 20px; }
-  #talkState.me { color: #ff8a80; }
-  #talkState.other { color: #2ecc71; }
-  .toast {
-    position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%);
-    background: #2a323e; color: #fff; padding: 10px 18px; border-radius: 8px;
-    font-size: 13px; opacity: 0; transition: opacity .25s; pointer-events: none; max-width: 90vw;
-  }
-  .toast.show { opacity: 1; }
+  #ptt:disabled { border-color:var(--line); color:var(--dim); box-shadow:none; background:#141D2E; }
+  #ptt.active { background:var(--cyan); color:var(--bg); transform:scale(.97); box-shadow:0 0 30px rgba(51,198,244,.5); }
+  .share { width:100%; height:48px; border-radius:12px; background:var(--card); border:1px solid var(--line); color:var(--cyan); font-size:13px; cursor:pointer; margin-bottom:12px; }
+  .settings-toggle { text-align:center; font-size:12px; color:var(--muted); padding:8px; cursor:pointer; }
+  .settings-box { margin-top:10px; }
+  .settings-box input { width:100%; height:44px; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:0 12px; color:var(--text); font-size:14px; outline:none; margin-bottom:8px; }
+  .settings-box input:focus { border-color:var(--cyan); }
+  .settings-box .btn { width:100%; height:44px; }
+  .toast { position:fixed; left:50%; bottom:40px; transform:translateX(-50%); background:var(--card); border:1px solid var(--line); color:var(--text); padding:10px 18px; border-radius:10px; font-size:13px; opacity:0; transition:opacity .25s; pointer-events:none; max-width:90vw; text-align:center; z-index:99; }
+  .toast.show { opacity:1; }
+  [hidden] { display:none !important; }
 </style>
 </head>
 <body>
-  <h1>局 域 网 对 讲 机</h1>
-  <div class="subtitle">LAN WALKIE-TALKIE · 半双工 · 按住说话</div>
+<div class="app">
+  <header>
+    <h1>局域网对讲机</h1>
+    <div class="subtitle" id="subtitle">LAN WALKIE-TALKIE · 半双工 · 按住说话</div>
+  </header>
 
   <div class="card">
-    <div class="row">
+    <div class="status-row">
       <span class="dot" id="dot"></span>
       <span class="status" id="status">未连接</span>
-      <button id="btnConnect" style="margin-left:auto">连接</button>
+      <button class="btn danger" id="btnDisconnect">断开连接</button>
     </div>
-    <div class="row" style="margin-top:10px">
-      <input type="text" id="addr" placeholder="服务器地址（默认自动）">
-    </div>
-    <div class="row" style="margin-top:10px">
-      <input type="text" id="nick" placeholder="设备名称" maxlength="12">
-    </div>
-    <div class="row" style="margin-top:10px">
-      <input type="text" id="pwd" placeholder="频道口令（6 位）" maxlength="16" inputmode="numeric">
-    </div>
-    <div class="peers" id="peers"></div>
+    <div class="channel" id="channel">频道 —</div>
+    <div class="peers" id="peers">在线设备：-</div>
+  </div>
+
+  <div class="card">
+    <div class="info-label">📡 其他设备可手动输入以下信息加入</div>
+    <div class="info-value addr" id="infoAddr" title="点击复制">地址：—</div>
+    <div class="info-value pwd" id="infoPwd" title="点击复制">口令：—</div>
+  </div>
+
+  <div class="talk" id="talkState"></div>
+
+  <div class="mode-row">
+    <button class="btn" id="btnMode">🎙 按住说话（点切声控）</button>
+    <button class="btn" id="btnSens" hidden>🎚 灵敏度：中</button>
   </div>
 
   <div class="ptt-wrap">
-    <button id="ptt" disabled>说话</button>
-    <div id="talkState"></div>
+    <button id="ptt" disabled>按住说话</button>
   </div>
 
-  <div class="toast" id="toast"></div>
+  <button class="share" id="btnShare">📋 复制接入信息（发给其他设备）</button>
+
+  <div class="settings-toggle" id="btnSettings">⚙️ 连接设置（点击展开）</div>
+  <div class="card settings-box" id="settingsBox" hidden>
+    <input type="text" id="nick" placeholder="设备昵称" maxlength="12">
+    <input type="text" id="addr" placeholder="服务器地址（默认本机）">
+    <input type="text" id="pwd" placeholder="频道口令" maxlength="16" inputmode="numeric">
+    <button class="btn" id="btnReconnect">重新连接</button>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
 
 <script>
+/*__WALKIE_CFG__*/
 (() => {
   'use strict';
-  const SAMPLE_RATE = 16000;      // 统一音频格式：16kHz 单声道 PCM16
-  const FRAME_SAMPLES = 640;      // 40ms / 帧
-  const JITTER_MS = 70;           // 播放抖动缓冲
-
+  const CFG = window.WALKIE_CFG || {};
+  const isPC = !!CFG.pc; // PC 端：基站自动运行，但由用户点击才加入频道
+  const SAMPLE_RATE=16000, FRAME_SAMPLES=640, JITTER_MS=70;
   const $ = id => document.getElementById(id);
-  const dot = $('dot'), statusEl = $('status'), peersEl = $('peers'),
-        btnConnect = $('btnConnect'), addrInput = $('addr'), nickInput = $('nick'),
-        ptt = $('ptt'), talkState = $('talkState'), toastEl = $('toast');
+  const dot=$('dot'), statusEl=$('status'), channelEl=$('channel'), peersEl=$('peers'),
+        infoAddr=$('infoAddr'), infoPwd=$('infoPwd'), ptt=$('ptt'), talkState=$('talkState'),
+        toastEl=$('toast'), nickInput=$('nick'), addrInput=$('addr'), pwdInput=$('pwd'),
+        settingsBox=$('settingsBox'), btnMode=$('btnMode'), btnSens=$('btnSens'), subtitle=$('subtitle');
 
-  nickInput.value = localStorage.getItem('wt_nick') || '';
-  $('pwd').value = localStorage.getItem('wt_pwd') || '';
-  if (!addrInput.value) addrInput.placeholder = '服务器地址（默认 ' + location.host + '）';
+  const randomName = () => '浏览器-' + Math.floor(Math.random()*900+100);
+  nickInput.value = localStorage.getItem('wt_nick') || randomName();
+  pwdInput.value = CFG.pwd || localStorage.getItem('wt_pwd') || '';
+  addrInput.placeholder = '服务器地址（默认 ' + location.host + '）';
 
-  let ws = null, myId = 0, currentTalker = null, talking = false;
-  let ctx = null, workletNode = null, micStream = null;
-  let nextPlayTime = 0, recording = false;
+  let ws=null, myId=0, currentTalker=null, talking=false, joined=false;
+  let ctx=null, workletNode=null, micStream=null, nextPlayTime=0, recording=false;
+  // ---- VOX 声控状态 ----
+  const VOX_TRIGGER=3, VOX_RELEASE=15, VOX_RETRY=25, VOX_PRE_MAX=6, FRAME_MS=40;
+  let voxMode=localStorage.getItem('wt_vox')==='1';
+  let voxSens=parseInt(localStorage.getItem('wt_sens')||'1',10); if(!(voxSens>=0&&voxSens<=2)) voxSens=1;
+  let voxWantTalk=false, voxVoiceFrames=0, voxSilenceFrames=0, voxPreBuf=[];
+  let voxStarted=false; // 声控麦克风是否已借手势激活（浏览器要求）
+  let pttHold=false;    // 长按强制说话中：跳过静音自动释放
 
-  function toast(msg) {
-    toastEl.textContent = msg; toastEl.classList.add('show');
-    clearTimeout(toast._t); toast._t = setTimeout(() => toastEl.classList.remove('show'), 2600);
+  function toast(msg){ toastEl.textContent=msg; toastEl.classList.add('show'); clearTimeout(toast._t); toast._t=setTimeout(()=>toastEl.classList.remove('show'),2600); }
+  function copyText(text,label){
+    const done=()=>toast(label+'已复制');
+    const fallback=()=>{
+      const ta=document.createElement('textarea'); ta.value=text; ta.style.position='fixed'; ta.style.opacity='0';
+      document.body.appendChild(ta); ta.select();
+      try{ document.execCommand('copy'); done(); }catch(e){ toast('复制失败，请手动选择'); }
+      document.body.removeChild(ta);
+    };
+    if(navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done).catch(fallback);
+    else fallback();
   }
+  function updateInfo(){
+    const host = CFG.host || location.host;
+    infoAddr.textContent = '地址：http://' + host;
+    infoPwd.textContent = '口令：' + (pwdInput.value.trim() || '—');
+  }
+  updateInfo();
 
   // ---------- 连接 ----------
-  function connect() {
-    if (ws) { ws.close(); return; }
+  function connect(){
+    if(ws && ws.readyState<=1) return;
     const host = addrInput.value.trim() || location.host;
-    const name = nickInput.value.trim() || '设备' + Math.floor(Math.random() * 90 + 10);
-    const pwd = $('pwd').value.trim();
-    if (!pwd) { toast('请输入频道口令'); return; }
-    localStorage.setItem('wt_nick', name);
-    localStorage.setItem('wt_pwd', pwd);
-    statusEl.textContent = '连接中…';
-    try { ws = new WebSocket('ws://' + host); }
-    catch (e) { statusEl.textContent = '地址无效'; return; }
-    ws.binaryType = 'arraybuffer';
-
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', name, pwd }));
-    ws.onclose = () => { setConnected(false); ws = null; };
-    ws.onerror = () => { statusEl.textContent = '连接失败，请检查地址'; };
-    ws.onmessage = ev => {
-      if (ev.data instanceof ArrayBuffer) { playAudio(ev.data); return; }
-      const msg = JSON.parse(ev.data);
-      switch (msg.type) {
-        case 'welcome': myId = msg.id; setConnected(true); toast('已加入频道 ' + msg.channel); break;
+    const name = nickInput.value.trim() || randomName();
+    const pwd = pwdInput.value.trim();
+    if(!pwd){ toast('请输入频道口令'); return; }
+    localStorage.setItem('wt_nick',name); localStorage.setItem('wt_pwd',pwd);
+    updateInfo();
+    statusEl.textContent='连接中…';
+    let socket;
+    try{ socket=new WebSocket('ws://'+host); }catch(e){ statusEl.textContent='地址无效'; return; }
+    ws=socket; socket.binaryType='arraybuffer';
+    socket.onopen=()=>socket.send(JSON.stringify({type:'hello',name,pwd}));
+    socket.onclose=()=>{ if(ws===socket){ setConnected(false); ws=null; } };
+    socket.onerror=()=>{ if(ws===socket) statusEl.textContent='连接失败，请检查地址'; };
+    socket.onmessage=ev=>{
+      if(ev.data instanceof ArrayBuffer){ playAudio(ev.data); return; }
+      const msg=JSON.parse(ev.data);
+      switch(msg.type){
+        case 'welcome':
+          myId=msg.id;
+          channelEl.textContent='频道 '+msg.channel+' · 我：'+msg.self;
+          setConnected(true); toast('已加入频道 '+msg.channel);
+          // 声控模式：加入成功后若麦克风尚未采集则开始常开采集
+          if(voxMode && !recording) startCapture();
+          break;
         case 'auth-failed':
-          statusEl.textContent = msg.reason || '口令错误';
-          toast(msg.reason || '口令错误，请重新输入');
-          ws.close(); ws = null; setConnected(false);
+          statusEl.textContent=msg.reason||'口令错误';
+          toast(msg.reason||'口令错误，请重新输入');
+          socket.close(); if(ws===socket) ws=null; setConnected(false);
           break;
         case 'peers': renderPeers(msg.peers); break;
-        case 'talk-granted': talking = true; startCapture(); showTalk('me', '（我）讲话中…'); break;
-        case 'talk-start':
-          currentTalker = msg.id;
-          showTalk('other', msg.name + ' 讲话中…');
-          resetJitter();
+        case 'talk-granted':
+          talking=true; voxWantTalk=true;
+          showTalk('me', voxMode?'🎤 声控发言中…':'（我）讲话中…');
+          if(voxMode){
+            // 补发首字：把触发前缓存的帧一次性发给对端
+            for(const f of voxPreBuf) sendFrame(f);
+            voxPreBuf=[];
+          } else startCapture();
           break;
-        case 'talk-end':
-          currentTalker = null;
-          talkState.textContent = ''; talkState.className = '';
-          break;
-        case 'talk-busy': toast('信道占用：' + msg.talker + ' 正在讲话'); break;
+        case 'talk-start': currentTalker=msg.id; showTalk('other','📣 '+msg.name+' 讲话中…'); resetJitter(); break;
+        case 'talk-end': currentTalker=null; talkState.textContent=''; talkState.className='talk'; renderPeers(lastPeers); break;
+        case 'talk-busy': voxWantTalk=false; voxVoiceFrames=0; toast('信道占用：'+msg.talker+' 正在讲话'); break;
       }
     };
   }
-
-  function setConnected(on) {
-    dot.classList.toggle('on', on);
-    statusEl.textContent = on ? '已连接' : '未连接';
-    btnConnect.textContent = on ? '断开' : '连接';
-    ptt.disabled = !on;
-    if (!on) {
-      peersEl.textContent = ''; talkState.textContent = '';
-      talking = false; currentTalker = null;
+  function setConnected(on){
+    joined=on;
+    dot.classList.toggle('on',on);
+    statusEl.textContent = on ? '已连接' : (isPC ? '基站运行中 · 点击下方按钮加入' : '未连接');
+    ptt.disabled = !on && !isPC; // PC 未加入时按钮仍可点，用来加入频道
+    if(on){ refreshVoxUi(); }
+    if(!on){
+      peersEl.textContent='在线设备：-'; channelEl.textContent='频道 —'; talkState.textContent=''; talkState.className='talk';
+      talking=false; currentTalker=null; voxWantTalk=false; voxVoiceFrames=0; voxSilenceFrames=0; voxPreBuf=[];
       stopCapture();
+      if(isPC) ptt.textContent='点击加入频道';
     }
   }
-
-  function renderPeers(peers) {
-    peersEl.innerHTML = '在线 ' + peers.length + ' 台：' + peers.map(p =>
-      p.id === myId ? '<span class="me">我（' + p.name + '）</span>'
-        : (p.id === currentTalker ? '<span class="talking">📣 ' + p.name + '</span>' : p.name)
+  let lastPeers=[];
+  function renderPeers(peers){
+    if(!peers) return;
+    lastPeers=peers;
+    peersEl.innerHTML='在线 '+peers.length+' 台：'+peers.map(p=>
+      p.id===myId?'<span class="me">我（'+escapeHtml(p.name)+'）</span>'
+      :(p.id===currentTalker?'<span class="talking">📣 '+escapeHtml(p.name)+'</span>':escapeHtml(p.name))
     ).join('　');
   }
+  function escapeHtml(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function showTalk(kind,text){ talkState.textContent=text; talkState.className='talk'+(kind?' '+kind:''); }
 
-  function showTalk(kind, text) {
-    talkState.textContent = text;
-    talkState.className = kind;
-    renderPeers.lastPeers && renderPeers(renderPeers.lastPeers);
-  }
-
-  // ---------- 采集（按住说话） ----------
-  async function startCapture() {
-    try {
-      if (!ctx) {
-        try { ctx = new AudioContext({ sampleRate: SAMPLE_RATE }); } catch (e) { ctx = new AudioContext(); }
-        const workletCode = `
+  // ---------- 采集 ----------
+  async function startCapture(){
+    try{
+      if(!ctx){
+        try{ ctx=new AudioContext({sampleRate:SAMPLE_RATE}); }catch(e){ ctx=new AudioContext(); }
+        const workletCode=`
           class PTTCapture extends AudioWorkletProcessor {
-            constructor() { super(); this.buf = new Float32Array(${FRAME_SAMPLES}); this.pos = 0; }
-            process(inputs) {
-              const ch = inputs[0][0];
-              if (!ch) return true;
-              for (let i = 0; i < ch.length; i++) {
-                this.buf[this.pos++] = ch[i];
-                if (this.pos === ${FRAME_SAMPLES}) {
-                  const out = new Int16Array(${FRAME_SAMPLES});
-                  for (let j = 0; j < ${FRAME_SAMPLES}; j++) {
-                    const s = Math.max(-1, Math.min(1, this.buf[j]));
-                    out[j] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-                  }
-                  this.port.postMessage(out.buffer, [out.buffer]);
-                  this.pos = 0;
+            constructor(){ super(); this.buf=new Float32Array(${FRAME_SAMPLES}); this.pos=0; }
+            process(inputs){
+              const ch=inputs[0][0]; if(!ch) return true;
+              for(let i=0;i<ch.length;i++){
+                this.buf[this.pos++]=ch[i];
+                if(this.pos===${FRAME_SAMPLES}){
+                  const out=new Int16Array(${FRAME_SAMPLES});
+                  for(let j=0;j<${FRAME_SAMPLES};j++){ const s=Math.max(-1,Math.min(1,this.buf[j])); out[j]=s<0?s*0x8000:s*0x7FFF; }
+                  this.port.postMessage(out.buffer,[out.buffer]); this.pos=0;
                 }
               }
               return true;
             }
           }
-          registerProcessor('ptt-capture', PTTCapture);`;
-        const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: 'text/javascript' }));
+          registerProcessor('ptt-capture',PTTCapture);`;
+        const blobUrl=URL.createObjectURL(new Blob([workletCode],{type:'text/javascript'}));
         await ctx.audioWorklet.addModule(blobUrl);
-        workletNode = new AudioWorkletNode(ctx, 'ptt-capture');
-        workletNode.port.onmessage = e => {
-          if (ws && ws.readyState === 1 && recording) {
-            ws.send(e.data, { binary: true });   // 16k PCM16，如采样率不符会在发送前重采样
-          }
-        };
+        workletNode=new AudioWorkletNode(ctx,'ptt-capture');
+        workletNode.port.onmessage=e=>onFrame(e.data);
       }
-      if (ctx.state === 'suspended') await ctx.resume();
-      if (ctx.sampleRate !== SAMPLE_RATE) workletNode._downsample = true;
-      micStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
-      });
-      const src = ctx.createMediaStreamSource(micStream);
-      src.connect(workletNode);
-      recording = true;
-      // 原生采样率时在发送前降采样到 16k
-      if (ctx.sampleRate !== SAMPLE_RATE) wrapDownsample();
-    } catch (e) {
-      toast('麦克风权限被拒绝或不可用');
-      talking = false;
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'talk-end' }));
+      if(ctx.state==='suspended') await ctx.resume();
+      micStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
+      const src=ctx.createMediaStreamSource(micStream); src.connect(workletNode); recording=true;
+      voxStarted=true;
+    }catch(e){
+      toast('麦克风权限被拒绝或不可用'); talking=false; voxStarted=false; voxWantTalk=false;
+      if(ws&&ws.readyState===1) ws.send(JSON.stringify({type:'talk-end'}));
     }
   }
+  function stopCapture(){ recording=false; if(micStream){ micStream.getTracks().forEach(t=>t.stop()); micStream=null; } if(workletNode){ try{workletNode.disconnect();}catch(e){} } }
 
-  function stopCapture() {
-    recording = false;
-    if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
-    if (workletNode) { try { workletNode.disconnect(); } catch (e) {} }
+  // 发送前按需降采样（DeviceSampleRate → 16k）
+  function sendFrame(ab){
+    if(!ws||ws.readyState!==1) return;
+    if(!ctx||ctx.sampleRate===SAMPLE_RATE){ ws.send(ab,{binary:true}); return; }
+    const pcm=new Int16Array(ab), ratio=ctx.sampleRate/SAMPLE_RATE, outLen=Math.floor(pcm.length/ratio), out=new Int16Array(outLen);
+    for(let i=0;i<outLen;i++) out[i]=pcm[Math.floor(i*ratio)];
+    ws.send(out.buffer,{binary:true});
   }
+  function voxThreshold(){ return [900,500,260][voxSens]; }
 
-  // 原生采样率 ≠ 16k 时，线性重采样包装
-  function wrapDownsample() {
-    const origPort = workletNode.port;
-    const bus = [];
-    origPort.onmessage = e => {
-      const pcm = new Int16Array(e.data);
-      const ratio = ctx.sampleRate / SAMPLE_RATE;
-      const outLen = Math.floor(pcm.length / ratio);
-      const out = new Int16Array(outLen);
-      for (let i = 0; i < outLen; i++) out[i] = pcm[Math.floor(i * ratio)];
-      if (ws && ws.readyState === 1 && recording) ws.send(out.buffer, { binary: true });
-    };
+  // 每帧入口：PTT 直接转发；声控走 VAD 状态机
+  function onFrame(ab){
+    if(!voxMode){ if(recording&&talking) sendFrame(ab); return; }
+    // ---- 声控 VAD：计算 RMS ----
+    const pcm=new Int16Array(ab); let sum=0;
+    for(let i=0;i<pcm.length;i++) sum+=pcm[i]*pcm[i];
+    const rms=Math.sqrt(sum/pcm.length), loud=rms>voxThreshold();
+    if(loud){ voxVoiceFrames++; voxSilenceFrames=0; } else { voxSilenceFrames++; voxVoiceFrames=0; }
+    // 预缓冲滚动保存最近若干帧
+    voxPreBuf.push(ab.slice(0)); if(voxPreBuf.length>VOX_PRE_MAX) voxPreBuf.shift();
+    if(talking){
+      // 已获话权：持续外发（长按强制时不做静音自动释放）
+      sendFrame(ab);
+      if(voxSilenceFrames>=VOX_RELEASE && !pttHold){
+        talking=false; voxWantTalk=false; voxSilenceFrames=0;
+        if(ws&&ws.readyState===1) ws.send(JSON.stringify({type:'talk-end'}));
+        talkState.textContent=''; talkState.className='talk';
+      }
+    } else if(voxWantTalk){
+      // 已申请待授权：也转发降低首字延迟；久未授权则复位重试
+      sendFrame(ab);
+      if(voxSilenceFrames>=VOX_RETRY) voxWantTalk=false;
+    } else if(currentTalker===null && voxVoiceFrames>=VOX_TRIGGER){
+      // 检测到语音且信道空闲 → 申请话权
+      requestTalk();
+    }
   }
-
+  function requestTalk(){
+    if(!ws||ws.readyState!==1||talking||voxWantTalk) return;
+    voxWantTalk=true; ws.send(JSON.stringify({type:'talk-start'}));
+  }
   // ---------- 播放 ----------
-  function resetJitter() { nextPlayTime = 0; }
-
-  function playAudio(arrayBuf) {
-    if (!ctx) return;
-    let pcm = new Int16Array(arrayBuf);
-    let samples = new Float32Array(pcm.length);
-    for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
-    // 若录音端是 16k 而本地 ctx 是原生采样率，上采样
-    if (ctx.sampleRate !== SAMPLE_RATE) {
-      const ratio = ctx.sampleRate / SAMPLE_RATE;
-      const up = new Float32Array(Math.floor(samples.length * ratio));
-      for (let i = 0; i < up.length; i++) {
-        const idx = i / ratio, i0 = Math.floor(idx), fr = idx - i0;
-        up[i] = (samples[i0] || 0) * (1 - fr) + (samples[i0 + 1] || 0) * fr;
-      }
-      samples = up;
+  function resetJitter(){ nextPlayTime=0; }
+  function playAudio(arrayBuf){
+    if(!ctx) return;
+    let pcm=new Int16Array(arrayBuf), samples=new Float32Array(pcm.length);
+    for(let i=0;i<pcm.length;i++) samples[i]=pcm[i]/32768;
+    if(ctx.sampleRate!==SAMPLE_RATE){
+      const ratio=ctx.sampleRate/SAMPLE_RATE, up=new Float32Array(Math.floor(samples.length*ratio));
+      for(let i=0;i<up.length;i++){ const idx=i/ratio,i0=Math.floor(idx),fr=idx-i0; up[i]=(samples[i0]||0)*(1-fr)+(samples[i0+1]||0)*fr; }
+      samples=up;
     }
-    const buf = ctx.createBuffer(1, samples.length, ctx.sampleRate);
-    buf.copyToChannel(samples, 0);
-    const srcNode = ctx.createBufferSource();
-    srcNode.buffer = buf;
-    srcNode.connect(ctx.destination);
-    const now = ctx.currentTime;
-    if (nextPlayTime < now) nextPlayTime = now + JITTER_MS / 1000;
-    srcNode.start(nextPlayTime);
-    nextPlayTime += buf.duration;
+    const buf=ctx.createBuffer(1,samples.length,ctx.sampleRate); buf.copyToChannel(samples,0);
+    const src=ctx.createBufferSource(); src.buffer=buf; src.connect(ctx.destination);
+    const now=ctx.currentTime; if(nextPlayTime<now) nextPlayTime=now+JITTER_MS/1000;
+    src.start(nextPlayTime); nextPlayTime+=buf.duration;
   }
-
-  // ---------- PTT 交互（支持触摸/鼠标） ----------
-  function pttDown(e) {
+  // ---------- PTT / 声控 ----------
+  function pttDown(e){
     e.preventDefault();
-    if (!ws || ws.readyState !== 1 || talking) return;
-    if (ctx && ctx.state === 'suspended') ctx.resume();
+    if(isPC && !joined){ connect(); return; } // PC 端首次点击 = 加入频道
+    if(!ws||ws.readyState!==1||talking) return;
+    if(ctx&&ctx.state==='suspended') ctx.resume();
     ptt.classList.add('active');
-    ws.send(JSON.stringify({ type: 'talk-start' }));
+    pttHold=true;
+    requestTalk(); // 声控下作为长按强制说话入口
   }
-  function pttUp(e) {
-    if (!talking) return;
+  function pttUp(){
     ptt.classList.remove('active');
-    talking = false;
-    stopCapture();
-    showTalk('', '');
-    talkState.textContent = '';
-    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'talk-end' }));
+    pttHold=false;
+    voxWantTalk=false;
+    if(!talking) return;
+    talking=false;
+    if(!voxMode) stopCapture(); // 声控常开采集不释放
+    talkState.textContent=''; talkState.className='talk';
+    if(ws&&ws.readyState===1) ws.send(JSON.stringify({type:'talk-end'}));
   }
-  ptt.addEventListener('pointerdown', pttDown);
-  ptt.addEventListener('pointerup', pttUp);
-  ptt.addEventListener('pointercancel', pttUp);
-  ptt.addEventListener('pointerleave', pttUp);
-  window.addEventListener('contextmenu', e => { if (e.target === ptt) e.preventDefault(); });
+  ptt.addEventListener('pointerdown',pttDown);
+  ptt.addEventListener('pointerup',pttUp);
+  ptt.addEventListener('pointercancel',pttUp);
+  ptt.addEventListener('pointerleave',pttUp);
+  window.addEventListener('contextmenu',e=>{ if(e.target===ptt) e.preventDefault(); });
 
-  btnConnect.addEventListener('click', connect);
-  nickInput.addEventListener('keydown', e => { if (e.key === 'Enter') connect(); });
+  // ---------- 模式切换 + 灵敏度 ----------
+  function refreshVoxUi(){
+    btnMode.textContent = voxMode ? '🎙 声控对讲（点切按住）' : '🎙 按住说话（点切声控）';
+    btnMode.classList.toggle('on', voxMode);
+    ptt.textContent = voxMode ? '长按强制说话' : '按住说话';
+    btnSens.hidden = !voxMode;
+    btnSens.textContent = '🎚 灵敏度：' + ['低','中','高'][voxSens];
+    subtitle.textContent = 'LAN WALKIE-TALKIE · 半双工 · ' + (voxMode?'声控对讲':'按住说话');
+    if(isPC && !joined){ ptt.textContent='点击加入频道'; return; }
+  }
+  btnMode.addEventListener('click', async ()=>{
+    if(talking){ talking=false; ptt.classList.remove('active'); if(ws&&ws.readyState===1) ws.send(JSON.stringify({type:'talk-end'})); }
+    voxWantTalk=false; voxVoiceFrames=0; voxSilenceFrames=0; voxPreBuf=[];
+    voxMode=!voxMode;
+    localStorage.setItem('wt_vox', voxMode?'1':'0');
+    refreshVoxUi();
+    if(voxMode){
+      await startCapture(); // 借这次点击的手势激活麦克风（浏览器要求）
+      toast(voxStarted ? '声控对讲：张嘴即说，静音自动释放' : '麦克风未激活：请再点一下页面任意处');
+    } else {
+      stopCapture(); voxStarted=false;
+      toast('已切换为按住说话');
+    }
+  });
+  btnSens.addEventListener('click', ()=>{
+    voxSens=(voxSens+1)%3;
+    localStorage.setItem('wt_sens', String(voxSens));
+    refreshVoxUi();
+    toast('声控灵敏度：'+['低（安静环境）','中（推荐）','高（嘈杂/外放）'][voxSens]);
+  });
+  refreshVoxUi();
+  // 上次是声控模式：页面首次任意点击即激活麦克风
+  document.addEventListener('click', function onceActivate(){
+    document.removeEventListener('click', onceActivate);
+    if(voxMode && !voxStarted) startCapture();
+  });
+
+  // ---------- 控件 ----------
+  $('btnDisconnect').addEventListener('click',()=>{ if(ws){ try{ws.close(1000,'bye');}catch(e){} ws=null; } setConnected(false); });
+  $('btnShare').addEventListener('click',()=>copyText('地址：'+infoAddr.textContent.replace('地址：','')+'\n'+infoPwd.textContent,'接入信息'));
+  $('btnSettings').addEventListener('click',()=>{ settingsBox.hidden=!settingsBox.hidden; $('btnSettings').textContent=settingsBox.hidden?'⚙️ 连接设置（点击展开）':'⚙️ 连接设置（点击收起）'; });
+  $('btnReconnect').addEventListener('click',()=>{ if(ws){ try{ws.close();}catch(e){} ws=null; } setTimeout(connect,120); });
+  infoAddr.addEventListener('click',()=>copyText(infoAddr.textContent.replace('地址：',''),'地址'));
+  infoPwd.addEventListener('click',()=>copyText(pwdInput.value.trim(),'口令'));
+  pwdInput.addEventListener('keydown',e=>{ if(e.key==='Enter'){ settingsBox.hidden=true; $('btnSettings').textContent='⚙️ 连接设置（点击展开）'; if(ws){try{ws.close();}catch(e){} ws=null;} setTimeout(connect,120); } });
+
+  // 口令由基站注入（或上次输入）：网页版打开即自动连接；PC 端等用户点击"加入频道"
+  if(pwdInput.value.trim()){
+    if(isPC) setConnected(false);
+    else setTimeout(connect,300);
+  }
 })();
 </script>
 </body>

@@ -12,3 +12,10 @@ ios/*.xcodeproj/
 .workbuddy/
 *.apk
 .ipa
+*.exe
+pc-electron/node_modules/
+pc-electron/out/
+pc-electron/release/
+dist/
+server/sea-prep.blob
+server/dist-server.cjs

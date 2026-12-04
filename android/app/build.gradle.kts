@@ -11,8 +11,9 @@ android {
         applicationId = "com.kang.walkie"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // 发版时同步更新：versionCode 递增、versionName 与 APK 文件名版本号一致
+        versionCode = 9
+        versionName = "1.9"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -26,4 +27,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 内嵌 WS+HTTP 服务器（主机模式）
     implementation("org.nanohttpd:nanohttpd-websocket:2.3.1")
+    // 主机模式：网页接入二维码
+    implementation("com.google.zxing:core:3.5.3")
 }

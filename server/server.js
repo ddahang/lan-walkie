@@ -14,10 +14,47 @@ const HTTP_PORT = 8080;
 const BEACON_PORT = 56789;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
+function lanIp() {
+  const nets = os.networkInterfaces();
+  for (const list of Object.values(nets)) {
+    for (const n of list) if (n.family === 'IPv4' && !n.internal) return n.address;
+  }
+  return null;
+}
+
+// ---------- SEA 单文件模式：网页内嵌在 EXE 里 ----------
+let isSea = false;
+let embeddedHtml = null;
+try {
+  const sea = require('node:sea');
+  if (sea.isSea()) {
+    isSea = true;
+    embeddedHtml = sea.getAsset('index.html');
+  }
+} catch { /* 普通脚本模式 */ }
+
 // ---------- HTTP static ----------
+// 把频道配置注入页面：口令/频道号/局域网地址，使网页打开即可自动连接
+function pageHtml() {
+  let html;
+  if (isSea) {
+    html = Buffer.from(embeddedHtml).toString('utf8');
+  } else {
+    html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
+  }
+  const host = lanIp() ? lanIp() + ':' + HTTP_PORT : 'localhost:' + HTTP_PORT;
+  const cfg = 'window.WALKIE_CFG = ' + JSON.stringify({ pwd: PASSWORD, channel: CHANNEL, host }) + ';';
+  return html.replace('/*__WALKIE_CFG__*/', cfg);
+}
+
 const server = http.createServer((req, res) => {
-  let urlPath = decodeURIComponent(req.url.split('?')[0]);
-  if (urlPath === '/') urlPath = '/index.html';
+  const urlPath = decodeURIComponent(req.url.split('?')[0]);
+  if (urlPath === '/' || urlPath === '/index.html') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(pageHtml());
+    return;
+  }
+  if (isSea) { res.writeHead(404); res.end('Not Found'); return; }
   const filePath = path.join(PUBLIC_DIR, path.normalize(urlPath).replace(/^([/\\])+/, ''));
   if (!filePath.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end(); return; }
   fs.readFile(filePath, (err, data) => {
@@ -135,4 +172,9 @@ server.listen(HTTP_PORT, '0.0.0.0', () => {
   console.log(`  WebSocket: ws://<above-IP>:${HTTP_PORT}`);
   console.log(`  UDP beacon: port ${BEACON_PORT}, every 3s`);
   console.log('================================================');
+  // EXE 双击运行时自动打开本机对讲页
+  if (isSea) {
+    require('child_process').exec(`start "" "http://localhost:${HTTP_PORT}"`);
+    console.log('  Tip: 已自动打开本机对讲页，把上面的局域网地址发给其他设备即可');
+  }
 });
