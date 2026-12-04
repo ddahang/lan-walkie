@@ -470,8 +470,9 @@ final class WalkieEngine: ObservableObject {
 // 闪退修复（iOS 16 真机）：
 //  1) prepare() 幂等化：WebSocket 接收线程 play() 与音频线程 startCapture() 会并发进入，
 //     原实现无锁，engine.attach(player) 执行两次 → AVAudioEngine 抛 ObjC 异常（try? 抓不住）→ 秒退。
-//  2) 采集去掉 AVAudioConverter 手动重采样：installTap 直接按目标 16kHz format 安装，
-//     由系统完成重采样，消除 converter inputBlock 在真机上的越界/死锁风险。
+//  2) 采集 installTap 同样不能指定 16kHz：inputNode 硬件格式（iPhone 14=48kHz Float32）
+//     与播放侧对称，传 nil 跟随硬件，再用 recordConverter 降到 16kHz Int16。
+//     v1.9.1 误以为系统会自动重采样而硬编码 16kHz，导致说话/声控时崩溃。
 //  3) tap 安装状态用标志位，未安装时不再 removeTap（iOS 16 上会抛异常）。
 //  4) accumulator 加锁，避免音频线程 append 与主线程 stopCapture 并发导致堆损坏。
 private final class AudioPipeline {
@@ -491,6 +492,8 @@ private final class AudioPipeline {
     // 协议帧是 16kHz，播放前需经 playConverter 转换；connect 时指定 16kHz 会抛 AVAE 异常(SIGABRT)
     private var playerFormat: AVAudioFormat?
     private var playConverter: AVAudioConverter?
+    // 采集侧：inputNode 硬件格式（iPhone 14=48kHz Float32）→ 16kHz Int16
+    private var recordConverter: AVAudioConverter?
 
     func setEnhance(_ on: Bool) {
         enhance = on
@@ -513,6 +516,9 @@ private final class AudioPipeline {
         if let pf = playerFormat, abs(pf.sampleRate - 16000) > 1 {
             playConverter = AVAudioConverter(from: format, to: pf)
         }
+        // 采集侧转换器：input 硬件格式 → 16kHz Int16（installTap 用 nil 跟随硬件）
+        let inputFormat = engine.inputNode.outputFormat(forBus: 0)
+        recordConverter = AVAudioConverter(from: inputFormat, to: format)
         if !engine.isRunning {
             do { try engine.start() } catch { /* 保持 prepared，避免重复 attach */ }
         }
@@ -541,26 +547,53 @@ private final class AudioPipeline {
         defer { engineLock.unlock() }
         captureCallback = callback
         let input = engine.inputNode
-        // 直接以目标格式安装 tap，系统自动重采样；不手动用 AVAudioConverter
+        // 关键修复：installTap 不能硬编码 16kHz。inputNode 硬件格式（iPhone 14=48kHz Float32），
+        // 强行指定 16kHz Int16 会在 CreateRecordingTap → SetOutputFormat 抛 ObjC 异常 → SIGABRT（try? 抓不住）。
+        // 传 nil 跟随硬件格式，回调里再用 recordConverter 降到 16kHz Int16。
         if !tapInstalled {
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-                guard let self = self, let channel = buffer.int16ChannelData else { return }
-                let byteCount = Int(buffer.frameLength) * 2
-                guard byteCount > 0 else { return }
-                let pcm = Data(bytes: channel, count: byteCount)
-                self.accLock.lock()
-                self.accumulator.append(pcm)
-                var frames: [Data] = []
-                while self.accumulator.count >= WalkieEngine.frameBytes {
-                    frames.append(Data(self.accumulator.prefix(WalkieEngine.frameBytes)))
-                    self.accumulator.removeFirst(WalkieEngine.frameBytes)
-                }
-                self.accLock.unlock()
-                for frame in frames { self.captureCallback?(frame) }
+            input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+                self?.handleCaptured(buffer)
             }
             tapInstalled = true
         }
         if !engine.isRunning { try? engine.start() }
+    }
+
+    /// 采集回调：把硬件格式音频降到 16kHz Int16，再切成 1280 字节帧
+    private func handleCaptured(_ buffer: AVAudioPCMBuffer) {
+        let src: AVAudioPCMBuffer
+        if let conv = recordConverter,
+            (abs(buffer.format.sampleRate - format.sampleRate) > 1 || buffer.format.commonFormat != format.commonFormat) {
+            let ratio = format.sampleRate / buffer.format.sampleRate
+            let outFrames = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 32
+            guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: outFrames) else { return }
+            var err: NSError?
+            var consumed = false
+            conv.convert(to: out, error: &err) { _, status in
+                if consumed { status.pointee = .noDataNow; return nil }
+                consumed = true
+                status.pointee = .haveData
+                return buffer
+            }
+            if err != nil { return }
+            src = out
+        } else {
+            // 硬件格式恰好等于目标格式
+            src = buffer
+        }
+        guard src.frameLength > 0, let channel = src.int16ChannelData else { return }
+        let byteCount = Int(src.frameLength) * 2
+        guard byteCount > 0 else { return }
+        let pcm = Data(bytes: channel, count: byteCount)
+        accLock.lock()
+        accumulator.append(pcm)
+        var frames: [Data] = []
+        while accumulator.count >= WalkieEngine.frameBytes {
+            frames.append(Data(accumulator.prefix(WalkieEngine.frameBytes)))
+            accumulator.removeFirst(WalkieEngine.frameBytes)
+        }
+        accLock.unlock()
+        for frame in frames { captureCallback?(frame) }
     }
 
     func stopCapture() {
