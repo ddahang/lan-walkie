@@ -608,7 +608,7 @@ private final class AudioPipeline {
             var consumed = false
             conv.convert(to: buffer, error: &err) { _, status in
                 if consumed {
-                    status.pointee = .inputRanDry
+                    status.pointee = .noDataNow
                     return nil
                 }
                 consumed = true
@@ -621,7 +621,7 @@ private final class AudioPipeline {
             buffer.frameLength = frames
             data.withUnsafeBytes { raw in
                 if let dst = buffer.int16ChannelData?.pointee, let base = raw.baseAddress {
-                    memcpy(dst, base, min(data.count, frames * 2))
+                    memcpy(dst, base, min(data.count, Int(frames) * 2))
                 }
             }
             if buffer.format != format { return } // 位深/声道不同且无转换器，放弃本帧避免杂音
