@@ -497,8 +497,9 @@ private final class AudioPipeline {
 
     func setEnhance(_ on: Bool) {
         enhance = on
-        // setMode 需在 session 已激活后调用；用 try? 兜底，失败不影响通话
-        try? AVAudioSession.sharedInstance().setMode(on ? .voiceChat : .default)
+        // v1.9.3 刺啦音修复：不再用 .voiceChat（其 AGC 在安静环境把麦克风底噪放大成"刺啦"声）。
+        // 固定 .default 模式，关闭自动增益，采集到的 PCM 更干净。setMode 需在 session 激活后调用。
+        try? AVAudioSession.sharedInstance().setMode(.default)
     }
 
     /// 幂等初始化：确保 attach / connect / start 全局只执行一次
@@ -519,6 +520,8 @@ private final class AudioPipeline {
         // 采集侧转换器：input 硬件格式 → 16kHz Int16（installTap 用 nil 跟随硬件）
         let inputFormat = engine.inputNode.outputFormat(forBus: 0)
         recordConverter = AVAudioConverter(from: inputFormat, to: format)
+        // v1.9.3：48k→16k 降采样用最高质量，减少混叠/金属杂音
+        recordConverter?.sampleRateConverterQuality = .max
         if !engine.isRunning {
             do { try engine.start() } catch { /* 保持 prepared，避免重复 attach */ }
         }
@@ -529,14 +532,15 @@ private final class AudioPipeline {
     private func configureSession() {
         let session = AVAudioSession.sharedInstance()
         // voiceChat + defaultToSpeaker 在部分 iOS 16 机型上 setCategory 会失败 → 降级到 .default 模式
+        // v1.9.3：固定 .default 模式，关闭 voiceChat 的 AGC（安静时底噪被放大成刺啦声的主因）
         do {
             try session.setCategory(.playAndRecord,
-                                    mode: enhance ? .voiceChat : .default,
+                                    mode: .default,
                                     options: [.defaultToSpeaker, .allowBluetooth])
         } catch {
             try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
         }
-        try? session.setPreferredSampleRate(16000)
+        // 去掉 setPreferredSampleRate(16000)：iPhone 硬件实际 48kHz，强设不生效反而干扰重采样路径
         try? session.setPreferredIOBufferDuration(0.02)
         try? session.setActive(true)
     }
@@ -593,7 +597,15 @@ private final class AudioPipeline {
             accumulator.removeFirst(WalkieEngine.frameBytes)
         }
         accLock.unlock()
-        for frame in frames { captureCallback?(frame) }
+        // v1.9.3 噪声门：安静帧（RMS 极低）置零，避免对端持续听到"刺啦"底噪。
+        // 阈值远低于人声，正常说话不受影响；仍发全零帧维持协议帧流节奏。
+        for frame in frames {
+            if enhance && WalkieEngine.rms16(frame) < 100 {
+                captureCallback?(Data(repeating: 0, count: frame.count))
+            } else {
+                captureCallback?(frame)
+            }
+        }
     }
 
     func stopCapture() {
