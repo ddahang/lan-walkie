@@ -79,7 +79,7 @@ IPA_NAME="LanWalkie-ios-v${VERSION}.ipa"
   cd build/trollstore
   rm -f "../${IPA_NAME}"
   # -r 递归并保留目录条目；-y 保留符号链接；不打 __MACOSX 垃圾元数据
-  zip -qry -x '__MACOSX/*' "../${IPA_NAME}" Payload
+  zip -qry "../${IPA_NAME}" Payload
 )
 
 # 打包后自检：验证 zip 内能找到 Payload/LanWalkie.app/ 目录条目（TrollStore 301 的关键）
