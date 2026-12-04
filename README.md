@@ -65,10 +65,11 @@
 
 - 下载地址（TrollStore 直接打开链接即可，无需登录 GitHub）：
   ```
-  https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-ios-v1.9.4.ipa
+  https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-ios-v1.9.5.ipa
   ```
 - 安装：下载后用 **TrollStore** 打开 IPA，点 Install 安装，永久有效、无需 Apple 账号
 - 适用系统：iOS 16.0 – 16.6.1（TrollStore 支持范围）
+- v1.9.5 修复：根治说话「无声音」——v1.9.4 自实现重采样循环里遗留每个 buffer 最多输出 4 个样本的上限（emitted<4），导致 48kHz 输入每 21ms 只输出 4 个 16kHz 样本（正常应约 341 个），人声被抽成孤立点、RMS 被噪声门滤成静音。移除该上限，由相位累加 nextOutPos 自然限速到 16kHz。
 - v1.9.4 修复：根治说话时的"刺啦"音——弃用 AVAudioConverter（它每个采集 buffer 边界会 flush 重采样滤波器，产生周期性脉冲噪声），改为自实现的跨 buffer 连续重采样（二阶低通抗混叠 + 3:1 整数抽取）
 - v1.9.3 修复：消除说话时的"刺啦"底噪——关闭 voiceChat 的 AGC（安静时放大底噪的主因）、移除无效的 16kHz 采样率设置、48k→16k 降采样改用最高质量，并对安静帧加噪声门
 - v1.9.2 修复：修复了「按住说话/自己说话/声控」闪退（采集侧 installTap 不再硬编码 16kHz，改为跟随硬件格式后用转换器降采样，与播放侧对称）；deployment target 保持 iOS 16.0，兼容 iOS 16+

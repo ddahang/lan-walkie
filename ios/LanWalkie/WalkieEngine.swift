@@ -590,19 +590,17 @@ private final class AudioPipeline {
 
         var out = [Int16]()
         out.reserveCapacity(Int(Double(n) / ratio) + 4)
-        var emitted = 0
         for k in 0..<n {
             lpZ1 = a * samples[k] + inv * lpZ1
             lpZ2 = a * lpZ1 + inv * lpZ2
             let filtered = lpZ2
             let g = resampleGlobalIdx
             // 相位累加：输出点落在输入时间轴 nextOutPos，用相邻两样本线性插值
-            while nextOutPos <= Double(g) && emitted < 4 {
+            while nextOutPos <= Double(g) {
                 let t = Float(nextOutPos - Double(g - 1))
                 let y = lastFiltered + t * (filtered - lastFiltered)
                 let ci = Int32(round(y * 32767.0))
                 out.append(Int16(max(-32768, min(32767, ci))))
-                emitted += 1
                 nextOutPos += ratio
             }
             lastFiltered = filtered
