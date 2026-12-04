@@ -575,9 +575,9 @@ private final class AudioPipeline {
 
         // 取输入样本为 Float（硬件通常 48kHz Float32，兼容 Int16）
         var samples = [Float](repeating: 0, count: n)
-        if let f = buffer.floatChannelData, let ch = f[0] {
+        if let ch = buffer.floatChannelData?.pointee {
             for k in 0..<n { samples[k] = ch[k] }
-        } else if let i16 = buffer.int16ChannelData, let ch = i16[0] {
+        } else if let ch = buffer.int16ChannelData?.pointee {
             for k in 0..<n { samples[k] = Float(ch[k]) / 32768.0 }
         } else {
             return
