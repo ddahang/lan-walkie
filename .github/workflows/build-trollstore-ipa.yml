@@ -14,19 +14,11 @@ permissions:
 
 jobs:
   build:
-    # 固定 macos-15-arm64：预装 Xcode 16.4（iOS 18 SDK）；arm64 队列比 intel 空闲。
-    # 不用 macos-latest（会指向 Xcode 26 / iOS 26 SDK），因为用 iOS26 SDK 编译的包
-    # 在 iOS 16.1.x 上安装/运行存在兼容风险。
-    runs-on: macos-15-arm64
+    # 用 macos-latest：macOS runner 队列空闲、秒级启动（macos-15 系列排队 15 分钟会超时取消）。
+    # iOS16 兼容性由 deployment target 16.0 + 不使用 iOS17+ API 保证（见 project.yml），与编译 SDK 版本无关。
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
-
-      # 显式切到 Xcode 16.4（iOS 18 SDK），确保产物兼容 iOS16+
-      - name: Select Xcode 16.4 (iOS 18 SDK, iOS16 compatible)
-        run: |
-          sudo xcode-select -s /Applications/Xcode_16.4.app
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Show toolchain versions
         run: |
