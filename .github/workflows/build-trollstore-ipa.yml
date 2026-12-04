@@ -60,14 +60,19 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: LanWalkie-TrollStore-IPA
-          path: ios/build/局域网对讲机-ios-*.ipa
+          path: ios/build/LanWalkie-ios-v*.ipa
           if-no-files-found: error
           retention-days: 30
 
-      # 清掉旧命名的资产，避免 Release 里同时出现两个 IPA 让人困惑
-      - name: Remove legacy IPA asset
+      # 清掉 Release 里所有旧 IPA 资产，保证只留一个最新包
+      - name: Remove old IPA assets
         if: success()
-        run: gh release delete-asset ipa-latest LanWalkie-TrollStore.ipa -R ddahang/lan-walkie -y || true
+        run: |
+          gh api repos/ddahang/lan-walkie/releases/tags/ipa-latest \
+            -q '.assets[] | select(.name | endswith(".ipa")) | .id' 2>/dev/null | \
+          while read -r id; do
+            gh api -X DELETE "repos/ddahang/lan-walkie/releases/assets/$id" >/dev/null 2>&1 || true
+          done
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -81,9 +86,8 @@ jobs:
           body: |
             局域网对讲机 IPA，假签名，巨魔 TrollStore 直接安装。
             安装：下载后用 TrollStore 打开本文件即可，永久有效。
-          files: ios/build/局域网对讲机-ios-*.ipa
+          files: ios/build/LanWalkie-ios-v*.ipa
           fail_on_unmatched_files: true
 
-# 直链（构建完成后可用，文件名含中文需 URL 编码）：
-# https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/局域网对讲机-ios-v1.9.ipa
-# 编码后：.../ipa-latest/%E5%B1%80%E5%9F%9F%E7%BD%91%E5%AF%B9%E8%AE%B2%E6%9C%BA-ios-v1.9.ipa
+# 直链（构建完成后可用，纯 ASCII 文件名，无需编码）：
+# https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-ios-v1.9.ipa

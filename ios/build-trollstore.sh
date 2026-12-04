@@ -61,7 +61,7 @@ done
 echo "== 5/5 打包 IPA =="
 # 版本号从 project.yml 读取：以后升级只改 project.yml，文件名自动带新版本号
 VERSION=$(grep 'CFBundleShortVersionString' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
-IPA_NAME="局域网对讲机-ios-v${VERSION}.ipa"
+IPA_NAME="LanWalkie-ios-v${VERSION}.ipa"
 (
   cd build/trollstore
   rm -f "../${IPA_NAME}"
