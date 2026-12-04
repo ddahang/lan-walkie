@@ -65,10 +65,11 @@
 
 - 下载地址（TrollStore 直接打开链接即可，无需登录 GitHub）：
   ```
-  https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-ios-v1.9.ipa
+  https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-ios-v1.9.1.ipa
   ```
 - 安装：下载后用 **TrollStore** 打开 IPA，点 Install 安装，永久有效、无需 Apple 账号
 - 适用系统：iOS 16.0 – 16.6.1（TrollStore 支持范围）
+- v1.9.1 修复：修复了「按住说话/别人说话/声控」闪退；改用 Xcode 16.4（iOS 18 SDK）编译，兼容 iOS 16；并修正打包结构，解决巨魔安装报 `Parse Error 301` 的问题
 - 首次打开会弹「**允许连接本地网络**」，必须点允许，否则发现不了附近频道
 - 说明：iOS 没有真正的后台常驻，建议让 PC 或安卓设备当基站，iPhone 作为客户端使用
 
