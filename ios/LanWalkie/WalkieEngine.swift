@@ -526,9 +526,9 @@ private final class AudioPipeline {
         do {
             try session.setCategory(.playAndRecord,
                                     mode: enhance ? .voiceChat : .default,
-                                    options: [.defaultToSpeaker, .allowBluetoothHFP])
+                                    options: [.defaultToSpeaker, .allowBluetooth])
         } catch {
-            try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
         }
         try? session.setPreferredSampleRate(16000)
         try? session.setPreferredIOBufferDuration(0.02)
