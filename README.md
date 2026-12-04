@@ -55,7 +55,10 @@
 
 ### Android（安卓 6.0+）
 
-- 本地产物：`局域网对讲机-Android-v1.9.apk`（当前 v1.9）
+- 下载地址（当前 v1.9）：
+  ```
+  https://github.com/ddahang/lan-walkie/releases/download/android-latest/LANWalkie-Android-v1.9.apk
+  ```
 - 安装：把 APK 传到手机，点击安装；首次使用需授权**录音（麦克风）**和**局域网/WiFi 信息**权限
 
 ### iOS（iOS 16+，TrollStore 巨魔）
@@ -73,10 +76,10 @@
 
 两个版本，二选一：
 
-| 版本 | 产物 | 特点 |
+| 版本 | 下载 | 特点 |
 |---|---|---|
-| **WebView2 版（推荐日常用）** | `局域网对讲机-WebView2版.exe` | 6.6 MB，秒开；需系统已装 WebView2 运行时（Win11 自带，Win10 多数已有） |
-| **单文件便携版** | `局域网对讲机-PC-单文件版.exe` | 106 MB，自带运行环境；拷给别人、对方电脑没 WebView2 时用；首次启动需解压 60–90 秒 |
+| **WebView2 版（推荐日常用）** | [GitHub 直链](https://github.com/ddahang/lan-walkie/releases/download/pc-latest/LANWalkie-WebView2-v1.9.exe) | 6.6 MB，秒开；需系统已装 WebView2 运行时（Win11 自带，Win10 多数已有） |
+| **单文件便携版** | 网盘链接（文件较大，不放在 GitHub） | 106 MB，自带运行环境；拷给别人、对方电脑没 WebView2 时用；首次启动需解压 60–90 秒 |
 
 - 使用：双击 exe 即可。启动后基站自动运行，PC 自己**不会自动入频**，需点一下「点击加入频道」才占麦克风
 - 关闭窗口会隐藏到系统托盘，基站继续运行；右键托盘图标可「显示窗口 / 复制接入信息 / 退出」
