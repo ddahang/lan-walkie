@@ -467,38 +467,59 @@ final class WalkieEngine: ObservableObject {
 }
 
 // MARK: - 音频管线：16kHz PCM16 采集（VAD 帧回调）/ 播放（可选缓冲防堆积）
+// 闪退修复（iOS 16 真机）：
+//  1) prepare() 幂等化：WebSocket 接收线程 play() 与音频线程 startCapture() 会并发进入，
+//     原实现无锁，engine.attach(player) 执行两次 → AVAudioEngine 抛 ObjC 异常（try? 抓不住）→ 秒退。
+//  2) 采集去掉 AVAudioConverter 手动重采样：installTap 直接按目标 16kHz format 安装，
+//     由系统完成重采样，消除 converter inputBlock 在真机上的越界/死锁风险。
+//  3) tap 安装状态用标志位，未安装时不再 removeTap（iOS 16 上会抛异常）。
+//  4) accumulator 加锁，避免音频线程 append 与主线程 stopCapture 并发导致堆损坏。
 private final class AudioPipeline {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)!
-    private var converter: AVAudioConverter?
+    private let engineLock = NSLock()          // 保护 prepare / startCapture / play 对 engine 的配置
+    private let accLock = NSLock()             // 保护 accumulator
     private var accumulator = Data()
     private var captureCallback: ((Data) -> Void)?
     private var prepared = false
+    private var tapInstalled = false
     private var enhance = UserDefaults.standard.object(forKey: "audio_enhance") as? Bool ?? true
     private let pendingLock = NSLock()
     private var pendingFrames = 0
 
     func setEnhance(_ on: Bool) {
         enhance = on
+        // setMode 需在 session 已激活后调用；用 try? 兜底，失败不影响通话
         try? AVAudioSession.sharedInstance().setMode(on ? .voiceChat : .default)
     }
 
+    /// 幂等初始化：确保 attach / connect / start 全局只执行一次
     func prepare() {
+        engineLock.lock()
+        defer { engineLock.unlock() }
         guard !prepared else { return }
         configureSession()
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
-        try? engine.start()
+        // 用 do/catch 替代 try?：engine.start 失败时明确跳过，避免后续 play 在半初始化状态崩溃
+        if !engine.isRunning {
+            do { try engine.start() } catch { /* 保持 prepared，避免重复 attach */ }
+        }
         prepared = true
     }
 
     /// 必须配置音频会话，否则真机上既采不到音也放不出声
     private func configureSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord,
-                                 mode: enhance ? .voiceChat : .default,
-                                 options: [.defaultToSpeaker, .allowBluetoothHFP])
+        // voiceChat + defaultToSpeaker 在部分 iOS 16 机型上 setCategory 会失败 → 降级到 .default 模式
+        do {
+            try session.setCategory(.playAndRecord,
+                                    mode: enhance ? .voiceChat : .default,
+                                    options: [.defaultToSpeaker, .allowBluetoothHFP])
+        } catch {
+            try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        }
         try? session.setPreferredSampleRate(16000)
         try? session.setPreferredIOBufferDuration(0.02)
         try? session.setActive(true)
@@ -506,38 +527,41 @@ private final class AudioPipeline {
 
     func startCapture(_ callback: @escaping (Data) -> Void) {
         prepare()
+        engineLock.lock()
+        defer { engineLock.unlock() }
         captureCallback = callback
         let input = engine.inputNode
-        let inputFormat = input.inputFormat(forBus: 0)
-        // 无麦克风权限时采样率为 0，直接返回，避免 installTap 崩溃
-        guard inputFormat.sampleRate > 0, let conv = AVAudioConverter(from: inputFormat, to: format) else { return }
-        converter = conv
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
-            guard let self = self, let converter = self.converter,
-                  let converted = AVAudioPCMBuffer(pcmFormat: self.format, frameCapacity: 1024) else { return }
-            var err: NSError?
-            _ = converter.convert(to: converted, error: &err) { _, status in
-                status.pointee = .haveData
-                return buffer
+        // 直接以目标格式安装 tap，系统自动重采样；不手动用 AVAudioConverter
+        if !tapInstalled {
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+                guard let self = self, let channel = buffer.int16ChannelData else { return }
+                let byteCount = Int(buffer.frameLength) * 2
+                guard byteCount > 0 else { return }
+                let pcm = Data(bytes: channel, count: byteCount)
+                self.accLock.lock()
+                self.accumulator.append(pcm)
+                var frames: [Data] = []
+                while self.accumulator.count >= WalkieEngine.frameBytes {
+                    frames.append(Data(self.accumulator.prefix(WalkieEngine.frameBytes)))
+                    self.accumulator.removeFirst(WalkieEngine.frameBytes)
+                }
+                self.accLock.unlock()
+                for frame in frames { self.captureCallback?(frame) }
             }
-            guard let channel = converted.int16ChannelData else { return }
-            let byteCount = Int(converted.frameLength) * 2
-            guard byteCount > 0 else { return }
-            self.accumulator.append(Data(bytes: channel, count: byteCount))
-            while self.accumulator.count >= WalkieEngine.frameBytes {
-                let frame = Data(self.accumulator.prefix(WalkieEngine.frameBytes))
-                self.accumulator.removeFirst(WalkieEngine.frameBytes)
-                self.captureCallback?(frame)
-            }
+            tapInstalled = true
         }
         if !engine.isRunning { try? engine.start() }
     }
 
     func stopCapture() {
-        engine.inputNode.removeTap(onBus: 0)
+        engineLock.lock()
+        defer { engineLock.unlock() }
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         captureCallback = nil
-        accumulator.removeAll()
+        accLock.lock(); accumulator.removeAll(); accLock.unlock()
     }
 
     func play(_ data: Data) {
