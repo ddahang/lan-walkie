@@ -525,9 +525,9 @@ private final class AudioPipeline {
             let byteCount = Int(converted.frameLength) * 2
             guard byteCount > 0 else { return }
             self.accumulator.append(Data(bytes: channel, count: byteCount))
-            while self.accumulator.count >= Self.frameBytes {
-                let frame = Data(self.accumulator.prefix(Self.frameBytes))
-                self.accumulator.removeFirst(Self.frameBytes)
+            while self.accumulator.count >= WalkieEngine.frameBytes {
+                let frame = Data(self.accumulator.prefix(WalkieEngine.frameBytes))
+                self.accumulator.removeFirst(WalkieEngine.frameBytes)
                 self.captureCallback?(frame)
             }
         }
