@@ -69,7 +69,7 @@
   ```
 - 安装：下载后用 **TrollStore** 打开 IPA，点 Install 安装，永久有效、无需 Apple 账号
 - 适用系统：iOS 16.0 – 16.6.1（TrollStore 支持范围）
-- v1.9.1 修复：修复了「按住说话/别人说话/声控」闪退；改用 Xcode 16.4（iOS 18 SDK）编译，兼容 iOS 16；并修正打包结构，解决巨魔安装报 `Parse Error 301` 的问题
+- v1.9.1 修复：修复了「按住说话/别人说话/声控」闪退；deployment target 保持 iOS 16.0 且不使用 iOS 17+  API，兼容 iOS 16+；换新文件名并修正打包结构，解决巨魔安装报 `Parse Error 301` 的问题
 - 首次打开会弹「**允许连接本地网络**」，必须点允许，否则发现不了附近频道
 - 说明：iOS 没有真正的后台常驻，建议让 PC 或安卓设备当基站，iPhone 作为客户端使用
 
@@ -108,7 +108,7 @@
 局域网对讲机/
 ├── android/              Android 客户端（Kotlin，v1.9）
 │   └── app/src/main/java/com/kang/walkie/
-├── ios/                  iOS 客户端（SwiftUI，v1.9）
+├── ios/                  iOS 客户端（SwiftUI，v1.9.1）
 │   ├── LanWalkie/*.swift
 │   ├── project.yml       XcodeGen 配置（版本号在此）
 │   └── build-trollstore.sh   假签名 IPA 打包脚本
