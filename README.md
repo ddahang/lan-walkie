@@ -65,10 +65,11 @@
 
 - 下载地址（TrollStore 直接打开链接即可，无需登录 GitHub）：
   ```
-  https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-ios-v1.9.3.ipa
+  https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-ios-v1.9.4.ipa
   ```
 - 安装：下载后用 **TrollStore** 打开 IPA，点 Install 安装，永久有效、无需 Apple 账号
 - 适用系统：iOS 16.0 – 16.6.1（TrollStore 支持范围）
+- v1.9.4 修复：根治说话时的"刺啦"音——弃用 AVAudioConverter（它每个采集 buffer 边界会 flush 重采样滤波器，产生周期性脉冲噪声），改为自实现的跨 buffer 连续重采样（二阶低通抗混叠 + 3:1 整数抽取）
 - v1.9.3 修复：消除说话时的"刺啦"底噪——关闭 voiceChat 的 AGC（安静时放大底噪的主因）、移除无效的 16kHz 采样率设置、48k→16k 降采样改用最高质量，并对安静帧加噪声门
 - v1.9.2 修复：修复了「按住说话/自己说话/声控」闪退（采集侧 installTap 不再硬编码 16kHz，改为跟随硬件格式后用转换器降采样，与播放侧对称）；deployment target 保持 iOS 16.0，兼容 iOS 16+
 - v1.9.1 修复：修复了「听别人说话」闪退与巨魔安装报 `Parse Error 301` 的问题；换新文件名并修正打包结构
@@ -110,7 +111,7 @@
 局域网对讲机/
 ├── android/              Android 客户端（Kotlin，v1.9）
 │   └── app/src/main/java/com/kang/walkie/
-├── ios/                  iOS 客户端（SwiftUI，v1.9.3）
+├── ios/                  iOS 客户端（SwiftUI，v1.9.4）
 │   ├── LanWalkie/*.swift
 │   ├── project.yml       XcodeGen 配置（版本号在此）
 │   └── build-trollstore.sh   假签名 IPA 打包脚本

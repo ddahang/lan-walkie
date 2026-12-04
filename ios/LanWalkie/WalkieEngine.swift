@@ -471,7 +471,7 @@ final class WalkieEngine: ObservableObject {
 //  1) prepare() 幂等化：WebSocket 接收线程 play() 与音频线程 startCapture() 会并发进入，
 //     原实现无锁，engine.attach(player) 执行两次 → AVAudioEngine 抛 ObjC 异常（try? 抓不住）→ 秒退。
 //  2) 采集 installTap 同样不能指定 16kHz：inputNode 硬件格式（iPhone 14=48kHz Float32）
-//     与播放侧对称，传 nil 跟随硬件，再用 recordConverter 降到 16kHz Int16。
+//     与播放侧对称，传 nil 跟随硬件，再用自实现连续重采样降到 16kHz Int16（v1.9.4）。
 //     v1.9.1 误以为系统会自动重采样而硬编码 16kHz，导致说话/声控时崩溃。
 //  3) tap 安装状态用标志位，未安装时不再 removeTap（iOS 16 上会抛异常）。
 //  4) accumulator 加锁，避免音频线程 append 与主线程 stopCapture 并发导致堆损坏。
@@ -492,8 +492,12 @@ private final class AudioPipeline {
     // 协议帧是 16kHz，播放前需经 playConverter 转换；connect 时指定 16kHz 会抛 AVAE 异常(SIGABRT)
     private var playerFormat: AVAudioFormat?
     private var playConverter: AVAudioConverter?
-    // 采集侧：inputNode 硬件格式（iPhone 14=48kHz Float32）→ 16kHz Int16
-    private var recordConverter: AVAudioConverter?
+    // v1.9.4 采集侧重采样状态：替代 AVAudioConverter，滤波/相位跨 buffer 连续，杜绝边界脉冲（刺啦音）
+    private var resampleGlobalIdx: Int = 0       // 已处理的硬件样本总数
+    private var nextOutPos: Double = 0           // 下一个 16k 输出在硬件时间轴上的位置
+    private var lastFiltered: Float = 0          // 上一个低通输出（插值用）
+    private var lpZ1: Float = 0                  // 一阶低通 z-1
+    private var lpZ2: Float = 0                  // 一阶低通 z-2（级联二阶抗混叠）
 
     func setEnhance(_ on: Bool) {
         enhance = on
@@ -517,11 +521,8 @@ private final class AudioPipeline {
         if let pf = playerFormat, abs(pf.sampleRate - 16000) > 1 {
             playConverter = AVAudioConverter(from: format, to: pf)
         }
-        // 采集侧转换器：input 硬件格式 → 16kHz Int16（installTap 用 nil 跟随硬件）
-        let inputFormat = engine.inputNode.outputFormat(forBus: 0)
-        recordConverter = AVAudioConverter(from: inputFormat, to: format)
-        // v1.9.3：48k→16k 降采样用最高质量，减少混叠/金属杂音
-        recordConverter?.sampleRateConverterQuality = .max
+        // v1.9.4：采集侧不再用 AVAudioConverter——它每次 inputBlock 只喂一个 tap buffer 就 .noDataNow，
+        // 重采样滤波器在边界被 flush，产生周期性脉冲（刺啦音）。改为自实现连续重采样，状态见属性区。
         if !engine.isRunning {
             do { try engine.start() } catch { /* 保持 prepared，避免重复 attach */ }
         }
@@ -553,7 +554,7 @@ private final class AudioPipeline {
         let input = engine.inputNode
         // 关键修复：installTap 不能硬编码 16kHz。inputNode 硬件格式（iPhone 14=48kHz Float32），
         // 强行指定 16kHz Int16 会在 CreateRecordingTap → SetOutputFormat 抛 ObjC 异常 → SIGABRT（try? 抓不住）。
-        // 传 nil 跟随硬件格式，回调里再用 recordConverter 降到 16kHz Int16。
+        // 传 nil 跟随硬件格式，回调里再用自实现连续重采样降到 16kHz Int16（v1.9.4）。
         if !tapInstalled {
             input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
                 self?.handleCaptured(buffer)
@@ -564,46 +565,69 @@ private final class AudioPipeline {
     }
 
     /// 采集回调：把硬件格式音频降到 16kHz Int16，再切成 1280 字节帧
+    /// v1.9.4 采集回调：自实现连续重采样（硬件 48k Float32 → 16k Int16），状态跨 buffer 保留
     private func handleCaptured(_ buffer: AVAudioPCMBuffer) {
-        let src: AVAudioPCMBuffer
-        if let conv = recordConverter,
-            (abs(buffer.format.sampleRate - format.sampleRate) > 1 || buffer.format.commonFormat != format.commonFormat) {
-            let ratio = format.sampleRate / buffer.format.sampleRate
-            let outFrames = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 32
-            guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: outFrames) else { return }
-            var err: NSError?
-            var consumed = false
-            conv.convert(to: out, error: &err) { _, status in
-                if consumed { status.pointee = .noDataNow; return nil }
-                consumed = true
-                status.pointee = .haveData
-                return buffer
-            }
-            if err != nil { return }
-            src = out
+        let n = Int(buffer.frameLength)
+        guard n > 0 else { return }
+        let inRate = buffer.format.sampleRate
+        guard inRate > 0 else { return }
+        let ratio = inRate / 16000.0
+
+        // 取输入样本为 Float（硬件通常 48kHz Float32，兼容 Int16）
+        var samples = [Float](repeating: 0, count: n)
+        if let f = buffer.floatChannelData, let ch = f[0] {
+            for k in 0..<n { samples[k] = ch[k] }
+        } else if let i16 = buffer.int16ChannelData, let ch = i16[0] {
+            for k in 0..<n { samples[k] = Float(ch[k]) / 32768.0 }
         } else {
-            // 硬件格式恰好等于目标格式
-            src = buffer
+            return
         }
-        guard src.frameLength > 0, let channel = src.int16ChannelData else { return }
-        let byteCount = Int(src.frameLength) * 2
-        guard byteCount > 0 else { return }
-        let pcm = Data(bytes: channel, count: byteCount)
-        accLock.lock()
-        accumulator.append(pcm)
-        var frames: [Data] = []
-        while accumulator.count >= WalkieEngine.frameBytes {
-            frames.append(Data(accumulator.prefix(WalkieEngine.frameBytes)))
-            accumulator.removeFirst(WalkieEngine.frameBytes)
+
+        // 二阶级联一阶低通做抗混叠（截止约 6kHz），滤波器状态跨 buffer 连续
+        let fc = min(6000.0, inRate * 0.13)
+        let a = Float(1.0 - exp(-2.0 * Double.pi * fc / inRate))
+        let inv = 1.0 - a
+
+        var out = [Int16]()
+        out.reserveCapacity(Int(Double(n) / ratio) + 4)
+        var emitted = 0
+        for k in 0..<n {
+            lpZ1 = a * samples[k] + inv * lpZ1
+            lpZ2 = a * lpZ1 + inv * lpZ2
+            let filtered = lpZ2
+            let g = resampleGlobalIdx
+            // 相位累加：输出点落在输入时间轴 nextOutPos，用相邻两样本线性插值
+            while nextOutPos <= Double(g) && emitted < 4 {
+                let t = Float(nextOutPos - Double(g - 1))
+                let y = lastFiltered + t * (filtered - lastFiltered)
+                let ci = Int32(round(y * 32767.0))
+                out.append(Int16(max(-32768, min(32767, ci))))
+                emitted += 1
+                nextOutPos += ratio
+            }
+            lastFiltered = filtered
+            resampleGlobalIdx += 1
         }
-        accLock.unlock()
-        // v1.9.3 噪声门：安静帧（RMS 极低）置零，避免对端持续听到"刺啦"底噪。
-        // 阈值远低于人声，正常说话不受影响；仍发全零帧维持协议帧流节奏。
-        for frame in frames {
-            if enhance && WalkieEngine.rms16(frame) < 100 {
-                captureCallback?(Data(repeating: 0, count: frame.count))
-            } else {
-                captureCallback?(frame)
+        guard !out.isEmpty else { return }
+
+        // 转字节流并切 1280 字节帧（16kHz Int16 / 40ms），噪声门沿用
+        out.withUnsafeBufferPointer { raw in
+            guard let base = raw.baseAddress else { return }
+            let pcm = Data(bytes: base, count: out.count * 2)
+            accLock.lock()
+            accumulator.append(pcm)
+            var frames: [Data] = []
+            while accumulator.count >= WalkieEngine.frameBytes {
+                frames.append(Data(accumulator.prefix(WalkieEngine.frameBytes)))
+                accumulator.removeFirst(WalkieEngine.frameBytes)
+            }
+            accLock.unlock()
+            for frame in frames {
+                if enhance && WalkieEngine.rms16(frame) < 100 {
+                    captureCallback?(Data(repeating: 0, count: frame.count))
+                } else {
+                    captureCallback?(frame)
+                }
             }
         }
     }
