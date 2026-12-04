@@ -487,6 +487,10 @@ private final class AudioPipeline {
     private var enhance = UserDefaults.standard.object(forKey: "audio_enhance") as? Bool ?? true
     private let pendingLock = NSLock()
     private var pendingFrames = 0
+    // 播放侧：player 输出格式必须跟随引擎/硬件（iPhone 14 实际 48kHz），
+    // 协议帧是 16kHz，播放前需经 playConverter 转换；connect 时指定 16kHz 会抛 AVAE 异常(SIGABRT)
+    private var playerFormat: AVAudioFormat?
+    private var playConverter: AVAudioConverter?
 
     func setEnhance(_ on: Bool) {
         enhance = on
@@ -501,8 +505,14 @@ private final class AudioPipeline {
         guard !prepared else { return }
         configureSession()
         engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
-        // 用 do/catch 替代 try?：engine.start 失败时明确跳过，避免后续 play 在半初始化状态崩溃
+        // 关键修复：connect 不能指定 16kHz format。AVAudioPlayerNode 的输出格式必须与硬件一致
+        // （iPhone 14 实际 48kHz），强行指定 16kHz 会在 SetOutputFormat 抛 ObjC 异常 → SIGABRT，
+        // try?/do-catch 都抓不住。传 nil 让系统用硬件格式，播放时再把 16kHz 帧转换过去。
+        engine.connect(player, to: engine.mainMixerNode, format: nil)
+        playerFormat = player.outputFormat(forBus: 0)
+        if let pf = playerFormat, abs(pf.sampleRate - 16000) > 1 {
+            playConverter = AVAudioConverter(from: format, to: pf)
+        }
         if !engine.isRunning {
             do { try engine.start() } catch { /* 保持 prepared，避免重复 attach */ }
         }
@@ -566,19 +576,59 @@ private final class AudioPipeline {
 
     func play(_ data: Data) {
         prepare()
+        engineLock.lock()
+        let pf = playerFormat
+        let conv = playConverter
+        engineLock.unlock()
+        guard let pf = pf else { return }
         let frames = AVAudioFrameCount(data.count / 2)
-        guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
-        buffer.frameLength = frames
-        data.withUnsafeBytes { raw in
-            if let dst = buffer.int16ChannelData?.pointee, let src = raw.baseAddress {
-                memcpy(dst, src, data.count)
-            }
-        }
+        guard frames > 0 else { return }
+
         // 增强模式：排队积压超过 ~1.2s（30 帧）丢弃新帧，防止延迟越播越大
         pendingLock.lock()
         if enhance && pendingFrames > 30 { pendingLock.unlock(); return }
-        pendingFrames += 1
         pendingLock.unlock()
+
+        // 源缓冲：协议 16kHz / Int16 / mono
+        guard let src = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
+        src.frameLength = frames
+        data.withUnsafeBytes { raw in
+            if let dst = src.int16ChannelData?.pointee, let base = raw.baseAddress {
+                memcpy(dst, base, data.count)
+            }
+        }
+
+        // 目标缓冲：player 实际硬件格式（通常 48kHz）。按其采样率换算帧数。
+        let ratio = pf.sampleRate / format.sampleRate
+        let outFrames = AVAudioFrameCount(ceil(Double(frames) * ratio)) + 16
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: pf, frameCapacity: outFrames) else { return }
+
+        if let conv = conv {
+            var err: NSError?
+            var consumed = false
+            conv.convert(to: buffer, error: &err) { _, status in
+                if consumed {
+                    status.pointee = .inputRanDry
+                    return nil
+                }
+                consumed = true
+                status.pointee = .haveData
+                return src
+            }
+            if err != nil { return }
+        } else {
+            // 采样率恰好一致：直接按目标格式拷贝
+            buffer.frameLength = frames
+            data.withUnsafeBytes { raw in
+                if let dst = buffer.int16ChannelData?.pointee, let base = raw.baseAddress {
+                    memcpy(dst, base, min(data.count, frames * 2))
+                }
+            }
+            if buffer.format != format { return } // 位深/声道不同且无转换器，放弃本帧避免杂音
+        }
+        guard buffer.frameLength > 0 else { return }
+
+        pendingLock.lock(); pendingFrames += 1; pendingLock.unlock()
         player.scheduleBuffer(buffer) { [weak self] in
             guard let self = self else { return }
             self.pendingLock.lock(); self.pendingFrames -= 1; self.pendingLock.unlock()
