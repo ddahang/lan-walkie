@@ -59,11 +59,14 @@ find "$APP2" -type f -perm -111 2>/dev/null | while read -r f; do
 done
 
 echo "== 5/5 打包 IPA =="
+# 版本号从 project.yml 读取：以后升级只改 project.yml，文件名自动带新版本号
+VERSION=$(grep 'CFBundleShortVersionString' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+IPA_NAME="局域网对讲机-ios-v${VERSION}.ipa"
 (
   cd build/trollstore
-  rm -f ../LanWalkie-TrollStore.ipa
-  zip -qry ../LanWalkie-TrollStore.ipa Payload
+  rm -f "../${IPA_NAME}"
+  zip -qry "../${IPA_NAME}" Payload
 )
-ls -lh build/LanWalkie-TrollStore.ipa
-echo "✅ IPA 已生成：ios/build/LanWalkie-TrollStore.ipa"
+ls -lh "build/${IPA_NAME}"
+echo "✅ IPA 已生成：ios/build/${IPA_NAME}"
 echo "   传到手机后用巨魔 TrollStore 安装即可（永久有效）"
