@@ -49,6 +49,8 @@ final class WalkieEngine: ObservableObject {
     private var currentTalkerId = -1
     private var pwd = ""
     private var nick = ""
+    /// 基站自连重试计数（NWListener 刚 start 时端口可能还没就绪，直连会被 RST）
+    private var hostRetry = 0
 
     // 频道号独立于口令（对齐 Android/PC v1.10.2+）：
     // 旧实现用 sha256(口令) 前 6 位，6 位纯数字口令可离线反推，等于公开口令；
@@ -92,10 +94,17 @@ final class WalkieEngine: ObservableObject {
         stateLock.unlock()
         DispatchQueue.main.async {
             self.isHost = true
+            self.hostRetry = 0
             let ip = Self.lanIp()
             self.addrText = ip.map { "http://\($0):\(Self.httpPort)" } ?? "未连接 WiFi"
         }
         let h = WalkieHost(pwd: pwd, channelCode: channelCode)
+        // 端口被占用 / 权限被拒 / 无 WiFi 时把原因显示出来，而不是静默停在“未连接”
+        h.onStartFail = { [weak self] reason in
+            guard let self = self else { return }
+            self.publishStatus(reason)
+            DispatchQueue.main.async { self.addrText = reason }
+        }
         host = h
         h.start()
         startBeacon()
@@ -132,6 +141,7 @@ final class WalkieEngine: ObservableObject {
         publishPeers("在线设备：-", talk: "")
         DispatchQueue.main.async {
             self.connected = false
+            self.hostRetry = 0
             self.channelLine = "—"
         }
     }
@@ -195,6 +205,18 @@ final class WalkieEngine: ObservableObject {
             case .failure:
                 self.stateLock.lock(); let userClose = self.closingByUser; self.stateLock.unlock()
                 if !userClose {
+                    // 基站自连：监听端口可能尚未就绪（或被系统短暂拒绝），重试几次再判失败，
+                    // 否则会出现“刚创建频道就自动退出、显示未连接”
+                    if self.isHost, self.hostRetry < 6 {
+                        self.hostRetry += 1
+                        self.publishStatus("连接中…")
+                        DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                            guard let self = self else { return }
+                            self.stateLock.lock(); let closed = self.closingByUser; self.stateLock.unlock()
+                            if !closed { self.connect(host: "127.0.0.1") }
+                        }
+                        return
+                    }
                     self.publishStatus("连接失败")
                     self.publishPeers("在线设备：-", talk: "")
                     DispatchQueue.main.async { self.connected = false }
@@ -218,6 +240,7 @@ final class WalkieEngine: ObservableObject {
                 self.channelLine = "频道 \(ch) · 我：\(selfName)"
                 self.connected = true
                 self.status = "已连接"
+                self.hostRetry = 0
             }
             // 声控模式连接后常开采集（对齐安卓 setConnected）
             stateLock.lock(); let vox = voxMode; stateLock.unlock()
@@ -910,10 +933,25 @@ private final class WalkieHost {
         if !Self.isLoopback(ip) { authFails.removeValue(forKey: ip) }
     }
 
+    /// 启动失败回调（端口被占用 / 权限被拒 / WiFi 未连接等），把原因显示到状态栏，不再静默失败
+    var onStartFail: ((String) -> Void)?
+
     func start() {
-        listener = try? NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: WalkieEngine.httpPort)!)
-        listener?.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
-        listener?.start(queue: .global())
+        do {
+            let l = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: WalkieEngine.httpPort)!)
+            l.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
+            l.stateUpdateHandler = { [weak self] st in
+                if case .failed(let err) = st {
+                    self?.onStartFail?("基站启动失败：\(err.localizedDescription)")
+                    self?.listener?.cancel()
+                    self?.listener = nil
+                }
+            }
+            listener = l
+            l.start(queue: .global())
+        } catch {
+            onStartFail?("基站启动失败：\(error.localizedDescription)")
+        }
     }
 
     func stop() {
@@ -927,19 +965,58 @@ private final class WalkieHost {
         readHandshake(conn, Data())
     }
 
+    private static let wsMagic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+    /// 简易 HTTP 响应（错误页/404），发完即关
+    private func sendPlain(_ conn: NWConnection, _ code: Int, _ text: String) {
+        let body = Data(text.utf8)
+        let reason = code == 200 ? "OK" : (code == 404 ? "Not Found" : "Bad Request")
+        let head = "HTTP/1.1 \(code) \(reason)\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        conn.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in conn.cancel() })
+    }
+
     private func readHandshake(_ conn: NWConnection, _ buffer: Data) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
             guard let self = self, let d = data else { conn.cancel(); return }
             var all = buffer; all.append(d)
-            guard let text = String(data: all, encoding: .utf8), text.contains("\r\n\r\n") else {
-                self.readHandshake(conn, all); return
-            }
+            if all.count > 16384 { self.sendPlain(conn, 400, "请求头过大"); return } // 防止半包无限累积
+
+            // 按字节切分头部与剩余数据：\r\n\r\n 之后若是 WebSocket 帧，不能丢
+            let sep = Data([13, 10, 13, 10])
+            guard let range = all.range(of: sep) else { self.readHandshake(conn, all); return }
+            let headData = all.subdata(in: all.startIndex ..< range.lowerBound)
+            let rest = all.subdata(in: range.upperBound ..< all.endIndex)
+
+            let text = String(data: headData, encoding: .utf8) ?? ""
             let lines = text.components(separatedBy: "\r\n")
             let requestLine = lines.first ?? ""
-            let html = Bundle.main.url(forResource: "index", withExtension: "html")
-                .flatMap { try? String(contentsOf: $0) } ?? "<h1>walkie</h1>"
-            if requestLine.hasPrefix("GET / ") || requestLine.hasPrefix("GET /index.html") {
-                // 注入版本号（对齐 Android serveHttp 的 V__APP_VERSION__ 占位替换）
+            let lower = text.lowercased()
+
+            // ① WebSocket 升级：必须靠 Upgrade 头判定。手写客户端/浏览器的请求行同样是 "GET / HTTP/1.1"，
+            //    早先按 "GET / " 前缀分流会把握手当成网页请求，回 200 并断链（iOS 无法创建频道、别人也连不上）
+            if lower.contains("upgrade: websocket") {
+                guard let keyLine = lines.first(where: { $0.lowercased().hasPrefix("sec-websocket-key:") }) else {
+                    self.sendPlain(conn, 400, "缺少 Sec-WebSocket-Key"); return
+                }
+                let key = String(keyLine.dropFirst("sec-websocket-key:".count))
+                    .trimmingCharacters(in: .whitespaces)
+                guard !key.isEmpty else { self.sendPlain(conn, 400, "Sec-WebSocket-Key 为空"); return }
+                // 协议规定用 SHA-1 摘要（不是 SHA-256），否则客户端校验 Accept 失败直接断开
+                let accept = Data(Insecure.SHA1.hash(data: Data((key + Self.wsMagic).utf8)))
+                    .base64EncodedString()
+                let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
+                conn.send(content: resp.data(using: .utf8), completion: .contentProcessed { _ in
+                    self.frameLoop(conn, rest)   // ← 同段到达的首帧（如 hello）一并交给帧循环
+                })
+                return
+            }
+
+            // ② 普通网页请求：返回 index.html（注入真实版本号）
+            let parts = requestLine.split(separator: " ")
+            let path = parts.count >= 2 ? String(parts[1]) : "/"
+            if path == "/" || path == "/index.html" || path.hasPrefix("/?") {
+                let html = Bundle.main.url(forResource: "index", withExtension: "html")
+                    .flatMap { try? String(contentsOf: $0) } ?? "<h1>walkie</h1>"
                 let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
                 let page = html.replacingOccurrences(of: "V__APP_VERSION__", with: "V" + ver)
                 let body = page.data(using: .utf8)!
@@ -947,21 +1024,15 @@ private final class WalkieHost {
                 conn.send(content: resp, completion: .contentProcessed { _ in conn.cancel() })
                 return
             }
-            let keyLine = lines.first { $0.lowercased().hasPrefix("sec-websocket-key:") } ?? ""
-            let key = String(keyLine.split(separator: ":", maxSplits: 1).last ?? "")
-                .trimmingCharacters(in: .whitespaces)
-            let accept = Data(SHA256.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8)))
-                .base64EncodedString()
-            let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
-            conn.send(content: resp.data(using: .utf8), completion: .contentProcessed { _ in
-                self.frameLoop(conn, Data())
-            })
+
+            // ③ 其他路径
+            self.sendPlain(conn, 404, "not found")
         }
     }
 
     private func frameLoop(_ conn: NWConnection, _ buffer: Data) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
-            guard let self = self, let d = data else { conn.cancel(); return }
+            guard let self = self, let d = data else { self?.dropPeer(conn); conn.cancel(); return }
             var all = buffer; all.append(d)
             while let frame = Self.parseFrame(&all) {
                 self.handle(frame, conn)
@@ -1033,7 +1104,43 @@ private final class WalkieHost {
         }
     }
 
+    /// 调用方必须已持有 lock。
+    /// NSLock 不可重入——handle() 里若调用 broadcastJSON()，会在第一次有人按说话时把整个基站锁死
+    /// （所有人卡住、状态不再更新、连退出都要等锁），这是 v1.10.4 的严重缺陷，故单独提供已持锁版本。
+    private func broadcastLocked(_ obj: [String: Any], exclude: Peer? = nil) {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+        for p in clients where p !== exclude {
+            p.conn.send(content: Self.frame(opcode: 0x1, payload: data), completion: .contentProcessed { _ in })
+        }
+    }
+
+    /// 连接断开/收到 close：把该 Peer 从在线列表移除并同步给其余人（否则会留下“幽灵在线设备”）
+    private func dropPeer(_ conn: NWConnection) {
+        lock.lock()
+        guard let p = clients.first(where: { $0.conn === conn }) else { lock.unlock(); return }
+        clients.removeAll { $0 === p }
+        if talker === p {
+            talker = nil
+            broadcastLocked(["type": "talk-end", "id": p.id])
+        }
+        let msg = peersObjLocked()
+        for c in clients { sendJSON(msg, to: c.conn) }
+        lock.unlock()
+    }
+
     private func handle(_ frame: (opcode: UInt8, payload: Data), _ conn: NWConnection) {
+        // 控制帧先处理，且不登记为在线设备
+        if frame.opcode == 0x9 { // ping → 原样回 pong，否则客户端心跳超时会判连接失效
+            conn.send(content: Self.frame(opcode: 0xA, payload: frame.payload), completion: .contentProcessed { _ in })
+            return
+        }
+        if frame.opcode == 0x8 { // close → 摘掉在线设备、回 close 后断开
+            let ok = Data([0x03, 0xE8]) // 1000 normal closure
+            conn.send(content: Self.frame(opcode: 0x8, payload: ok), completion: .contentProcessed { _ in conn.cancel() })
+            dropPeer(conn)
+            return
+        }
+
         lock.lock()
         var peer = clients.first { $0.conn === conn }
         if peer == nil {
@@ -1076,14 +1183,14 @@ private final class WalkieHost {
             if talker == nil {
                 talker = p
                 sendJSON(["type": "talk-granted"], to: conn)
-                broadcastJSON(["type": "talk-start", "id": p.id, "name": p.name], exclude: p)
+                broadcastLocked(["type": "talk-start", "id": p.id, "name": p.name], exclude: p)
             } else {
                 sendJSON(["type": "talk-busy", "talker": talker?.name ?? "?"], to: conn)
             }
         case "talk-end":
             if talker === p {
                 talker = nil
-                broadcastJSON(["type": "talk-end", "id": p.id])
+                broadcastLocked(["type": "talk-end", "id": p.id])
             }
         default:
             break
