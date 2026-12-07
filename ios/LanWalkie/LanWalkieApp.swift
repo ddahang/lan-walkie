@@ -280,6 +280,11 @@ struct CreateChannelView: View {
                     .padding(.horizontal, 16)
                     .frame(height: 52)
                     .background(FieldBox())
+                    // 对齐 Android：纯数字、最多 8 位
+                    .onChange(of: pwd) { v in
+                        let digits = String(v.filter { $0.isNumber }.prefix(8))
+                        if digits != v { pwd = digits }
+                    }
 
                     chipBtn("🔄") { pwd = randomPassword() }
                         .frame(width: 52, height: 52)
@@ -317,7 +322,9 @@ struct CreateChannelView: View {
             let savedNick = nick.isEmpty ? UIDevice.current.name : nick
             if channel.isEmpty { channel = "\(savedNick)的频道" }
             let savedPwd = UserDefaults.standard.string(forKey: "pwd") ?? ""
-            pwd = savedPwd.count >= 4 ? savedPwd : randomPassword()
+            // 旧版本可能存过 4~5 位口令，不再符合 6~8 位规则，直接换成新随机口令
+            let savedOk = savedPwd.count >= 6 && savedPwd.count <= 8 && savedPwd.allSatisfy { $0.isNumber }
+            pwd = savedOk ? savedPwd : randomPassword()
             refreshLocalIp()
         }
         // 从设置里连好 WiFi / 关掉代理后切回来，地址要跟着变（旧实现只在 onAppear 取一次）
@@ -371,9 +378,10 @@ struct CreateChannelView: View {
         let newNick = nick.trimmingCharacters(in: .whitespaces).isEmpty ? UIDevice.current.name : nick.trimmingCharacters(in: .whitespaces)
         let ch = channel.trimmingCharacters(in: .whitespaces).isEmpty ? "\(newNick)的频道" : channel.trimmingCharacters(in: .whitespaces)
         let p = pwd.trimmingCharacters(in: .whitespaces)
-        guard p.count >= 4 else {
+        // 对齐 Android v1.10.2+：口令限制 6~8 位纯数字
+        guard p.count >= 6, p.count <= 8, p.allSatisfy({ $0.isNumber }) else {
             // 用 engine 的 toast 提示（RootView 已注入 showToast）
-            engine.showToast?("口令至少 4 位数字")
+            engine.showToast?("口令需为 6~8 位纯数字")
             return
         }
         let d = UserDefaults.standard

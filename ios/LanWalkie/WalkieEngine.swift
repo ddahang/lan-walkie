@@ -49,6 +49,24 @@ final class WalkieEngine: ObservableObject {
     private var currentTalkerId = -1
     private var pwd = ""
     private var nick = ""
+
+    // 频道号独立于口令（对齐 Android/PC v1.10.2+）：
+    // 旧实现用 sha256(口令) 前 6 位，6 位纯数字口令可离线反推，等于公开口令；
+    // 改为首次按当时口令派生一次并落盘，之后改口令不再影响频道号。
+    private var channelCodeCache: String?
+    private var channelCode: String {
+        if let c = channelCodeCache { return c }
+        let d = UserDefaults.standard
+        if let saved = d.string(forKey: "channel_code"), !saved.isEmpty {
+            channelCodeCache = saved
+            return saved
+        }
+        let code = String(WalkieHost.sha256(pwd).prefix(6)).uppercased()
+        d.set(code, forKey: "channel_code")
+        channelCodeCache = code
+        return code
+    }
+
     private var channelName = ""
     private var connectedHost = ""
     private var closingByUser = false
@@ -77,7 +95,7 @@ final class WalkieEngine: ObservableObject {
             let ip = Self.lanIp()
             self.addrText = ip.map { "http://\($0):\(Self.httpPort)" } ?? "未连接 WiFi"
         }
-        let h = WalkieHost(pwd: pwd)
+        let h = WalkieHost(pwd: pwd, channelCode: channelCode)
         host = h
         h.start()
         startBeacon()
@@ -213,6 +231,17 @@ final class WalkieEngine: ObservableObject {
             publishStatus(reason)
             disconnectInternal()
             DispatchQueue.main.async { self.reauthIp = h.isEmpty ? nil : h }
+        case "kicked":
+            // 基站更换了口令，本机被踢出（对齐 PC / Android 前端的 kicked 处理）
+            let reason = json["reason"] as? String ?? "默认口令已更换，请用新口令重新加入"
+            stateLock.lock(); let hk = connectedHost; stateLock.unlock()
+            if !hk.isEmpty && hk != "127.0.0.1" {
+                UserDefaults.standard.removeObject(forKey: "pwd_\(hk)")
+            }
+            publishStatus(reason)
+            DispatchQueue.main.async { self.showToast?(reason) }
+            disconnectInternal()
+            DispatchQueue.main.async { self.reauthIp = hk.isEmpty ? nil : hk }
         case "peers":
             let arr = (json["peers"] as? [[String: Any]]) ?? []
             stateLock.lock()
@@ -403,7 +432,7 @@ final class WalkieEngine: ObservableObject {
         let payload: [String: Any] = [
             "app": "lan-walkie",
             "port": Int(Self.httpPort),
-            "ch": String(WalkieHost.sha256(pwd).prefix(6)).uppercased(),
+            "ch": channelCode,
             "name": channelName.isEmpty ? "\(nick)的频道" : channelName,
         ]
         let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
@@ -787,10 +816,20 @@ private final class UDPDiscoverer {
 private final class WalkieHost {
     private var listener: NWListener?
     private let pwd: String
+    private let channelCode: String
     private let lock = NSLock()
     private var clients: [Peer] = []
     private var talker: Peer?
     private var nextId = 0
+
+    // 口令失败限速（对齐 Android v1.10.2+ / PC）：同来源 IP 累计 5 次 → 冷却 15 秒，回环豁免
+    private struct AuthRec {
+        var count = 0
+        var blockedUntil: TimeInterval = 0
+    }
+    private var authFails: [String: AuthRec] = [:]
+    private static let authMaxFail = 5
+    private static let authCooldown: TimeInterval = 15
 
     final class Peer {
         let conn: NWConnection
@@ -800,11 +839,75 @@ private final class WalkieHost {
         init(_ conn: NWConnection) { self.conn = conn }
     }
 
-    init(pwd: String) { self.pwd = pwd }
+    init(pwd: String, channelCode: String) {
+        self.pwd = pwd
+        self.channelCode = channelCode
+    }
 
     static func sha256(_ s: String) -> String {
         let digest = SHA256.hash(data: Data(s.utf8))
         return digest.map { String(format: "%02X", $0) }.joined()
+    }
+
+    // MARK: - 口令失败限速（对齐 Android / PC）
+
+    /// 取连接来源 IP（用于按来源累计失败次数）
+    private static func remoteIp(_ conn: NWConnection) -> String {
+        switch conn.endpoint {
+        case .hostPort(let host, _):
+            switch host {
+            case .ipv4(let a): return "\(a)"
+            case .ipv6(let a): return "\(a)"
+            case .name(let n, _): return n
+            @unknown default: return ""
+            }
+        default:
+            return ""
+        }
+    }
+
+    /// 回环地址豁免：否则「用本机口令连接自己」试几次会把自己锁死
+    private static func isLoopback(_ ip: String) -> Bool {
+        if ip.isEmpty { return true }
+        let s = ip.lowercased()
+        return s == "127.0.0.1" || s == "localhost" || s == "::1"
+            || s == "0:0:0:0:0:0:0:1" || s.hasPrefix("127.")
+    }
+
+    /// 仍在冷却则返回剩余秒数，否则 0
+    private func blockedSeconds(_ ip: String) -> Int {
+        if Self.isLoopback(ip) { return 0 }
+        guard let rec = authFails[ip] else { return 0 }
+        let now = Date().timeIntervalSince1970
+        guard rec.blockedUntil > now else { return 0 }
+        return max(1, Int((rec.blockedUntil - now).rounded(.up)))
+    }
+
+    /// 记一次失败，返回应答文案
+    private func noteAuthFail(_ ip: String) -> String {
+        if Self.isLoopback(ip) { return "频道口令错误" }
+        let now = Date().timeIntervalSince1970
+        var rec = authFails[ip] ?? AuthRec()
+        if rec.blockedUntil != 0 {
+            if rec.blockedUntil > now {
+                return "口令错误次数过多，请 \(max(1, Int((rec.blockedUntil - now).rounded(.up)))) 秒后再试"
+            }
+            rec.blockedUntil = 0
+            rec.count = 0
+        }
+        rec.count += 1
+        if rec.count >= Self.authMaxFail {
+            rec.count = 0
+            rec.blockedUntil = now + Self.authCooldown
+            authFails[ip] = rec
+            return "口令错误次数过多，请 \(Int(Self.authCooldown)) 秒后再试"
+        }
+        authFails[ip] = rec
+        return "频道口令错误（还可试 \(Self.authMaxFail - rec.count) 次）"
+    }
+
+    private func clearAuthFail(_ ip: String) {
+        if !Self.isLoopback(ip) { authFails.removeValue(forKey: ip) }
     }
 
     func start() {
@@ -836,7 +939,10 @@ private final class WalkieHost {
             let html = Bundle.main.url(forResource: "index", withExtension: "html")
                 .flatMap { try? String(contentsOf: $0) } ?? "<h1>walkie</h1>"
             if requestLine.hasPrefix("GET / ") || requestLine.hasPrefix("GET /index.html") {
-                let body = html.data(using: .utf8)!
+                // 注入版本号（对齐 Android serveHttp 的 V__APP_VERSION__ 占位替换）
+                let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+                let page = html.replacingOccurrences(of: "V__APP_VERSION__", with: "V" + ver)
+                let body = page.data(using: .utf8)!
                 let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".data(using: .utf8)! + body
                 conn.send(content: resp, completion: .contentProcessed { _ in conn.cancel() })
                 return
@@ -949,14 +1055,20 @@ private final class WalkieHost {
 
         switch type {
         case "hello":
-            guard let input = json["pwd"] as? String, WalkieHost.sha256(input) == WalkieHost.sha256(pwd) else {
-                sendJSON(["type": "auth-failed", "reason": "频道口令错误"], to: conn)
+            let ip = Self.remoteIp(conn)
+            let wait = blockedSeconds(ip)
+            if wait > 0 {
+                sendJSON(["type": "auth-failed", "reason": "口令错误次数过多，请 \(wait) 秒后再试"], to: conn)
                 lock.unlock(); return
             }
+            guard let input = json["pwd"] as? String, WalkieHost.sha256(input) == WalkieHost.sha256(pwd) else {
+                sendJSON(["type": "auth-failed", "reason": noteAuthFail(ip)], to: conn)
+                lock.unlock(); return
+            }
+            clearAuthFail(ip)
             p.authed = true
             p.name = (json["name"] as? String ?? "设备").prefix(20).description
-            let ch = String(Self.sha256(pwd).prefix(6)).uppercased()
-            sendJSON(["type": "welcome", "id": p.id, "self": p.name, "channel": ch], to: conn)
+            sendJSON(["type": "welcome", "id": p.id, "self": p.name, "channel": channelCode], to: conn)
             let msg = peersObjLocked()
             for c in clients { sendJSON(msg, to: c.conn) }
         case "talk-start":

@@ -45,8 +45,8 @@ targets:
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         CFBundleExecutable: $(EXECUTABLE_NAME)
         CFBundlePackageType: APPL
-        CFBundleVersion: "9"
-        CFBundleShortVersionString: "1.10.2"
+        CFBundleVersion: "10"
+        CFBundleShortVersionString: "1.10.4"
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

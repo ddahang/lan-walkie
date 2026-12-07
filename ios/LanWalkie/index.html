@@ -58,11 +58,45 @@
     font-size: 13px; opacity: 0; transition: opacity .25s; pointer-events: none; max-width: 90vw;
   }
   .toast.show { opacity: 1; }
+
+  /* 麦克风提示：未「确认能拿到麦克风」时常驻，可折叠成细条（对齐 v1.10.4） */
+  .micwarn {
+    position: relative;
+    border-color: rgba(61,139,253,.42);
+    background: linear-gradient(180deg, rgba(61,139,253,.13), rgba(61,139,253,.03));
+  }
+  .micwarn .mw-t { font-size: 13px; font-weight: 700; color: #6aa9ff; margin-bottom: 6px; padding-right: 22px; }
+  .micwarn .mw-d { font-size: 12px; color: #8a919c; line-height: 1.65; }
+  .micwarn .mw-x {
+    position: absolute; top: 6px; right: 6px; width: 28px; height: 28px;
+    background: none; border: none; color: #8a919c; font-size: 18px; line-height: 1;
+    padding: 0; cursor: pointer;
+  }
+  .micbar {
+    width: 100%; max-width: 380px; margin: -8px 0 12px; padding: 9px 12px;
+    border-radius: 10px; border: 1px solid rgba(61,139,253,.3);
+    background: rgba(61,139,253,.08); color: #8a919c; font-size: 12px;
+    text-align: center; cursor: pointer;
+  }
+  .micbar b { color: #6aa9ff; }
+
+  /* 长按不弹系统「复制/选择」菜单：按钮文字禁选，避免 pointercancel 断话 */
+  #ptt { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #ptt span { pointer-events: none; user-select: none; -webkit-user-select: none; }
+
+  .ver { margin: 18px 0 6px; font-size: 11px; letter-spacing: .5px; color: #5b626d; }
 </style>
 </head>
 <body>
   <h1>局 域 网 对 讲 机</h1>
   <div class="subtitle">LAN WALKIE-TALKIE · 半双工 · 按住说话</div>
+
+  <div class="card micwarn" id="micWarn" hidden>
+    <div class="mw-t" id="micWarnT">当前是 HTTP 访问，浏览器可能禁止使用麦克风</div>
+    <div class="mw-d">若麦克风原因无法讲话，只能收听，请使用客户端对讲。</div>
+    <button class="mw-x" id="micWarnClose" aria-label="收起">×</button>
+  </div>
+  <div class="micbar" id="micBar" hidden>🎧 仅可收听（麦克风不可用）▸</div>
 
   <div class="card">
     <div class="row">
@@ -83,9 +117,11 @@
   </div>
 
   <div class="ptt-wrap">
-    <button id="ptt" disabled>说话</button>
+    <button id="ptt" disabled><span id="pttLabel">说话</span></button>
     <div id="talkState"></div>
   </div>
+
+  <div class="ver" id="ver">V__APP_VERSION__</div>
 
   <div class="toast" id="toast"></div>
 
@@ -100,6 +136,59 @@
   const dot = $('dot'), statusEl = $('status'), peersEl = $('peers'),
         btnConnect = $('btnConnect'), addrInput = $('addr'), nickInput = $('nick'),
         ptt = $('ptt'), talkState = $('talkState'), toastEl = $('toast');
+
+  // ---------- 麦克风可用性（对齐 v1.10.4） ----------
+  // 只要没「确认能拿到麦克风」，顶部提示就常驻；确认后自动消失，可折叠成细条。
+  const pttLabel = $('pttLabel');
+  const setPttLabel = t => { if (pttLabel) pttLabel.textContent = t; };
+  const SECURE_CTX = !!window.isSecureContext;
+  const HAS_MEDIA = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  const micWarnEl = $('micWarn'), micBarEl = $('micBar'),
+        micWarnTEl = $('micWarnT'), micWarnCloseEl = $('micWarnClose');
+  let micReady = false;
+  let micFolded = sessionStorage.getItem('wt_mic_fold') === '1';
+
+  function micHintText() {
+    return (SECURE_CTX && HAS_MEDIA) ? '尚未获得麦克风权限' : '当前是 HTTP 访问，浏览器可能禁止使用麦克风';
+  }
+  function paintMicHint() {
+    if (!micWarnEl) return;
+    if (micReady) { micWarnEl.hidden = true; if (micBarEl) micBarEl.hidden = true; return; }
+    if (micWarnTEl) micWarnTEl.textContent = micHintText();
+    micWarnEl.hidden = micFolded;
+    if (micBarEl) micBarEl.hidden = !micFolded;
+  }
+  function markMicReady() {
+    micReady = true;
+    if (SECURE_CTX && HAS_MEDIA) localStorage.setItem('wt_mic_ok', '1');
+    paintMicHint();
+  }
+  function markMicFail() { micReady = false; paintMicHint(); }
+  function micErrText(e) {
+    const n = (e && e.name) || '';
+    if (!SECURE_CTX || !HAS_MEDIA) return '麦克风不可用：手机浏览器在 HTTP 下会禁用麦克风，可先收听';
+    if (n === 'NotAllowedError') return '麦克风被拒绝：请在浏览器设置里允许麦克风';
+    if (n === 'NotReadableError') return '麦克风被其他程序占用，请先关掉占用它的软件';
+    if (n === 'NotFoundError') return '没找到麦克风设备';
+    return '麦克风不可用，可先收听或用客户端讲话';
+  }
+  if (micWarnCloseEl) micWarnCloseEl.addEventListener('click', () => {
+    micFolded = true; sessionStorage.setItem('wt_mic_fold', '1'); paintMicHint();
+  });
+  if (micBarEl) micBarEl.addEventListener('click', () => {
+    micFolded = false; sessionStorage.removeItem('wt_mic_fold'); paintMicHint();
+  });
+  paintMicHint();
+  (async () => {
+    if (!SECURE_CTX || !HAS_MEDIA) return;
+    try {
+      const st = await navigator.permissions.query({ name: 'microphone' });
+      const apply = () => { (st.state === 'granted') ? markMicReady() : markMicFail(); };
+      st.onchange = apply; apply();
+    } catch (e) {
+      if (localStorage.getItem('wt_mic_ok') === '1') markMicReady();
+    }
+  })();
 
   nickInput.value = localStorage.getItem('wt_nick') || '';
   $('pwd').value = localStorage.getItem('wt_pwd') || '';
@@ -162,6 +251,7 @@
     statusEl.textContent = on ? '已连接' : '未连接';
     btnConnect.textContent = on ? '断开' : '连接';
     ptt.disabled = !on;
+    if (on) setPttLabel('说话');
     if (!on) {
       peersEl.textContent = ''; talkState.textContent = '';
       talking = false; currentTalker = null;
@@ -187,9 +277,16 @@
     try {
       if (!ctx) {
         try { ctx = new AudioContext({ sampleRate: SAMPLE_RATE }); } catch (e) { ctx = new AudioContext(); }
+      }
+      // ctx 可能已被 ensureCtx()（播放用）建好，worklet 必须单独判断，不能挂在创建 ctx 的分支里
+      if (!workletNode) {
         const workletCode = `
           class PTTCapture extends AudioWorkletProcessor {
-            constructor() { super(); this.buf = new Float32Array(${FRAME_SAMPLES}); this.pos = 0; }
+            constructor() {
+              super(); this.buf = new Float32Array(${FRAME_SAMPLES}); this.pos = 0;
+              // 重新开讲时复位：否则上次残留的半帧会和新样本拼成不连续的一帧（咔哒声）
+              this.port.onmessage = e => { if (e.data && e.data.reset) { this.pos = 0; this.buf.fill(0); } };
+            }
             process(inputs) {
               const ch = inputs[0][0];
               if (!ch) return true;
@@ -219,7 +316,7 @@
         };
       }
       if (ctx.state === 'suspended') await ctx.resume();
-      if (ctx.sampleRate !== SAMPLE_RATE) workletNode._downsample = true;
+      try { workletNode.port.postMessage({ reset: true }); } catch (e) {}
       micStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
       });
@@ -228,8 +325,11 @@
       recording = true;
       // 原生采样率时在发送前降采样到 16k
       if (ctx.sampleRate !== SAMPLE_RATE) wrapDownsample();
+      markMicReady();  // 采集成功 = 确实拿到麦克风，顶部提示消失
+      micStream.getAudioTracks().forEach(t => { t.onended = () => { if (recording) markMicFail(); }; });
     } catch (e) {
-      toast('麦克风权限被拒绝或不可用');
+      toast(micErrText(e));
+      markMicFail();
       talking = false;
       if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'talk-end' }));
     }
@@ -258,8 +358,18 @@
   // ---------- 播放 ----------
   function resetJitter() { nextPlayTime = 0; }
 
+  // 播放用的 AudioContext 与麦克风无关：拿不到麦克风（非安全上下文）也要能听到别人讲话
+  function ensureCtx() {
+    if (!ctx) {
+      try { ctx = new AudioContext({ sampleRate: SAMPLE_RATE }); }
+      catch (e) { try { ctx = new AudioContext(); } catch (e2) { return null; } }
+    }
+    if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
+    return ctx;
+  }
+
   function playAudio(arrayBuf) {
-    if (!ctx) return;
+    if (!ctx && !ensureCtx()) return;
     let pcm = new Int16Array(arrayBuf);
     let samples = new Float32Array(pcm.length);
     for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
@@ -285,16 +395,25 @@
   }
 
   // ---------- PTT 交互（支持触摸/鼠标） ----------
+  let pttWatch = null;
+  function startTalkWatchdog() {
+    clearTimeout(pttWatch);
+    pttWatch = setTimeout(() => { if (talking) pttUp(); }, 90000); // 系统打断指针事件时兜底释放
+  }
   function pttDown(e) {
     e.preventDefault();
     if (!ws || ws.readyState !== 1 || talking) return;
-    if (ctx && ctx.state === 'suspended') ctx.resume();
+    ensureCtx();
+    // 指针捕获：手指轻微移出按钮不会提前触发 pointerleave 造成断话
+    try { if (e.pointerId !== undefined && ptt.setPointerCapture) ptt.setPointerCapture(e.pointerId); } catch (err) {}
     ptt.classList.add('active');
+    startTalkWatchdog();
     ws.send(JSON.stringify({ type: 'talk-start' }));
   }
   function pttUp(e) {
-    if (!talking) return;
+    clearTimeout(pttWatch);
     ptt.classList.remove('active');
+    if (!talking) return;
     talking = false;
     stopCapture();
     showTalk('', '');
@@ -304,8 +423,15 @@
   ptt.addEventListener('pointerdown', pttDown);
   ptt.addEventListener('pointerup', pttUp);
   ptt.addEventListener('pointercancel', pttUp);
-  ptt.addEventListener('pointerleave', pttUp);
-  window.addEventListener('contextmenu', e => { if (e.target === ptt) e.preventDefault(); });
+  ptt.addEventListener('lostpointercapture', pttUp);
+  // 长按不弹系统「复制/选择」菜单（否则会发 pointercancel 直接断话）
+  ['contextmenu', 'selectstart', 'dragstart'].forEach(ev =>
+    ptt.addEventListener(ev, e => e.preventDefault()));
+  ptt.addEventListener('touchstart', e => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+  window.addEventListener('contextmenu', e => { if (e.target === ptt || ptt.contains(e.target)) e.preventDefault(); });
+  // 页面切后台/失焦时释放发言权
+  document.addEventListener('visibilitychange', () => { if (document.hidden && talking) pttUp(); });
+  window.addEventListener('blur', () => { if (talking) pttUp(); });
 
   btnConnect.addEventListener('click', connect);
   nickInput.addEventListener('keydown', e => { if (e.key === 'Enter') connect(); });
