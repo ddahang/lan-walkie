@@ -19,6 +19,7 @@ targets:
     sources:
       - path: LanWalkie/LanWalkieApp.swift
       - path: LanWalkie/WalkieEngine.swift
+      - path: LanWalkie/SubnetScanner.swift
       - path: LanWalkie/index.html
         buildPhase: resources
     settings:
@@ -44,8 +45,8 @@ targets:
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         CFBundleExecutable: $(EXECUTABLE_NAME)
         CFBundlePackageType: APPL
-        CFBundleVersion: "7"
-        CFBundleShortVersionString: "1.9.5"
+        CFBundleVersion: "8"
+        CFBundleShortVersionString: "1.10.1"
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

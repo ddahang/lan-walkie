@@ -373,7 +373,15 @@ struct CreateChannelView: View {
     }
 }
 
-// MARK: - 页面 3：加入频道（对齐安卓 JoinChannelActivity：自动发现 + 记住口令一键加入 + 手动 IP）
+// MARK: - 页面 3：加入频道（对齐安卓 JoinChannelActivity：自动发现 + 记住口令一键加入 + 手动 IP + 跨网段搜索）
+
+/// 跨网段搜索扫到的候选基站
+struct ScanHit: Identifiable, Equatable {
+    let ip: String
+    let pwdWrong: Bool
+    var id: String { ip }
+}
+
 struct JoinChannelView: View {
     @ObservedObject var engine: WalkieEngine
     @Binding var reauthIp: String?
@@ -387,6 +395,14 @@ struct JoinChannelView: View {
     @State private var askPwd = ""                // 弹框预填
     @State private var askForce = false           // 口令失效强制重输
     @State private var showEmptyHint = false
+
+    // 跨网段搜索（对齐安卓 v1.10.1）
+    @State private var scanExpanded = false
+    @State private var scanSubnet = ""
+    @State private var scanPwd = ""
+    @State private var scanning = false
+    @State private var scanStatus = ""
+    @State private var scanHits: [ScanHit] = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -477,6 +493,84 @@ struct JoinChannelView: View {
                             .foregroundColor(Color(red: 0x0D / 255, green: 0x13 / 255, blue: 0x21 / 255))
                             .frame(maxWidth: .infinity, minHeight: 50)
                             .background(Color.walkieCyan.cornerRadius(16))
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 8)
+            }
+
+            // ---------- 跨网段搜索（对齐安卓 v1.10.1） ----------
+            Button {
+                scanExpanded.toggle()
+            } label: {
+                Text("🔍 跨网段搜索（不同部门网段搜不到时用）")
+                    .font(.system(size: 13))
+                    .foregroundColor(.walkieCyan)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color.walkieCard.cornerRadius(14))
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+
+            if scanExpanded {
+                VStack(spacing: 8) {
+                    TextField("网段前缀（可选，如 192.168.8 或 10.10.0）", text: $scanSubnet)
+                        .font(.system(size: 14))
+                        .foregroundColor(.walkieText)
+                        .keyboardType(.numbersAndPunctuation)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .padding(.horizontal, 16)
+                        .frame(height: 48)
+                        .background(FieldBox())
+
+                    TextField("频道口令（可选，填入后扫到即自动匹配加入）", text: $scanPwd)
+                        .font(.system(size: 14))
+                        .foregroundColor(.walkieText)
+                        .keyboardType(.numberPad)
+                        .padding(.horizontal, 16)
+                        .frame(height: 48)
+                        .background(FieldBox())
+
+                    Button {
+                        startScan()
+                    } label: {
+                        Text(scanning ? "搜索中…（约十几秒）" : "开始跨网段搜索")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(Color(red: 0x0D / 255, green: 0x13 / 255, blue: 0x21 / 255))
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .background((scanning ? Color.walkieSub : Color.walkieCyan).cornerRadius(16))
+                    }
+                    .disabled(scanning)
+
+                    if !scanStatus.isEmpty {
+                        Text(scanStatus)
+                            .font(.system(size: 12))
+                            .foregroundColor(.walkieSub)
+                            .multilineTextAlignment(.leading)
+                            .lineSpacing(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    ForEach(scanHits) { hit in
+                        Button {
+                            askIp = hit.ip
+                            askPwd = scanPwd.trimmingCharacters(in: .whitespaces)
+                            askForce = false
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(hit.pwdWrong ? "⚠️ \(hit.ip)" : hit.ip)
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundColor(hit.pwdWrong ? .walkieOrange : .walkieCyan)
+                                Text(hit.pwdWrong ? "口令不匹配 · 点击重输口令" : "端口可连 · 点击输入口令加入")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.walkieSub)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .background(Color.walkieCard.cornerRadius(12))
+                        }
                     }
                 }
                 .padding(.horizontal, 24)
@@ -575,6 +669,108 @@ struct JoinChannelView: View {
                 askIp = ch.ip
                 askPwd = UserDefaults.standard.string(forKey: "pwd_\(ch.ip)") ?? ""
                 askForce = false
+            }
+        }
+    }
+
+    // MARK: - 跨网段搜索（对齐安卓 v1.10.1：先探已记住 IP → 手填/推导网段 → 默认三批兜底）
+
+    /// 已记住口令的基站 IP（iOS 端用 pwd_<ip> 记录，等价于安卓 known_hosts）
+    private func knownHosts() -> [String] {
+        UserDefaults.standard.dictionaryRepresentation().keys
+            .filter { $0.hasPrefix("pwd_") }
+            .map { String($0.dropFirst(4)) }
+            .filter { $0.split(separator: ".").count == 4 }
+            .sorted()
+    }
+
+    private func startScan() {
+        if scanning {
+            engine.showToast?("正在搜索中…")
+            return
+        }
+
+        let manual = scanSubnet.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pwd = scanPwd.trimmingCharacters(in: .whitespaces)
+
+        let manualSubnets: [String] = manual.isEmpty ? [] : manual
+            .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == " " || $0 == "\n" })
+            .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ". ")) }
+            .filter { !$0.isEmpty }
+
+        let known = knownHosts()
+        var seenSubnet = Set<String>()
+        let derived: [String] = known.compactMap { ip in
+            let parts = ip.split(separator: ".")
+            guard parts.count >= 3 else { return nil }
+            let s = parts.prefix(3).joined(separator: ".")
+            return seenSubnet.insert(s).inserted ? s : nil
+        }
+
+        // 手动网段优先；否则扫「已记住基站所在网段」；都没有则直接走默认三批
+        let firstPlan = manualSubnets.isEmpty ? derived : manualSubnets
+
+        scanning = true
+        scanHits = []
+        scanStatus = pwd.isEmpty
+            ? "🔍 正在跨网段搜索基站…（约几秒）"
+            : "🔍 正在搜索并校验口令…（约十几秒）"
+
+        let stop = SubnetScanner.Stop()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            var joinedIp: String?
+            var hits: [ScanHit] = []
+
+            func appendHit(_ ip: String, pwdWrong: Bool) {
+                if hits.contains(where: { $0.ip == ip }) { return }
+                hits.append(ScanHit(ip: ip, pwdWrong: pwdWrong))
+                let snapshot = hits
+                DispatchQueue.main.async { self.scanHits = snapshot }
+            }
+
+            let handler: (String) -> Bool = { ip in
+                if pwd.isEmpty {
+                    // 未填口令：纯发现，找到即停，出列表让用户点
+                    appendHit(ip, pwdWrong: false)
+                    return true
+                }
+                // 填了口令：真实校验，成功→自动加入并停；失败→标记进列表继续扫
+                if PasswordVerifier.verify(ip: ip, pwd: pwd) {
+                    joinedIp = ip
+                    return true
+                }
+                appendHit(ip, pwdWrong: true)
+                DispatchQueue.main.async { self.scanStatus = "口令不匹配，继续搜索…" }
+                return false
+            }
+
+            if firstPlan.isEmpty {
+                SubnetScanner.scan(subnets: [], preferred: known, stop: stop, onFound: handler)
+            } else {
+                SubnetScanner.scan(subnets: firstPlan, preferred: known, stop: stop, onFound: handler)
+                // 优先网段没命中 → 兜底默认三批
+                if joinedIp == nil && !stop.isStopped {
+                    SubnetScanner.scan(subnets: [], preferred: [], stop: stop, onFound: handler)
+                }
+            }
+
+            let finalHits = hits
+            DispatchQueue.main.async {
+                self.scanning = false
+                if let ip = joinedIp {
+                    self.scanStatus = "✅ 已自动加入基站 \(ip)"
+                    self.join(ip: ip, pwd: pwd)
+                    return
+                }
+                self.scanHits = finalHits
+                if finalHits.isEmpty {
+                    self.scanStatus = "未找到可连接的基站，检查网段是否正确，或改用下方手动输入 IP"
+                } else {
+                    self.scanStatus = pwd.isEmpty
+                        ? "找到 \(finalHits.count) 个可连接基站，点击输入口令加入"
+                        : "口令不匹配，点击可重输口令"
+                }
             }
         }
     }
