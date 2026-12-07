@@ -440,29 +440,69 @@ final class WalkieEngine: ObservableObject {
         }
     }
 
-    // MARK: - 本机局域网 IPv4
+    // MARK: - 本机局域网 IPv4（只取 WiFi / 热点网卡，排除蜂窝与 VPN 隧道）
+    /// v1.10.1 修复：旧实现是「遍历所有网卡，第一个命中 192.168./10./172. 前缀的就返回」，
+    /// 不判断网卡名、不判断网卡状态。而 iOS 的 getifaddrs 返回顺序并不固定：
+    ///   - pdp_ip0（蜂窝）常拿到 10.x.x.x
+    ///   - utun0/utun1（代理、VPN 类 App 的隧道）常拿到 10.x.x.x / 172.16.x.x
+    /// 只要它们排到 en0 前面，创建频道页显示的就不是 WiFi 地址。
+    /// 现在改为：只保留 IFF_UP 的物理网卡，按网卡名打分，en0（WiFi / 个人热点）优先级最高。
     static func lanIp() -> String? {
-        var result: String?
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0 else { return nil }
         defer { freeifaddrs(ifaddr) }
+
+        var best: (score: Int, ip: String)?
         var ptr = ifaddr
         while let p = ptr {
+            defer { ptr = p.pointee.ifa_next }
             let ifa = p.pointee
-            if let sa = ifa.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
-                var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &hostBuf, socklen_t(hostBuf.count),
-                               nil, 0, NI_NUMERICHOST) == 0 {
-                    let s = String(cString: hostBuf)
-                    if s.hasPrefix("192.168.") || s.hasPrefix("10.") || s.hasPrefix("172.") {
-                        result = s
-                        break
-                    }
-                }
+
+            guard let sa = ifa.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) else { continue }
+
+            // 网卡必须 UP；这里不强制 IFF_RUNNING —— iOS 省电时它会短暂不置位，
+            // 反而容易误判成「未连接 WiFi」。断网后系统本身会摘掉地址，不需要靠 RUNNING 兜底。
+            let flags = Int32(bitPattern: ifa.ifa_flags)
+            guard (flags & IFF_UP) != 0 else { continue }
+
+            let name = String(cString: ifa.ifa_name)
+            // 排除：回环 / 蜂窝(pdp_ip) / VPN 隧道(utun, ipsec) / AirDrop 临时口(awdl, llw) / 老热点口(ap0)
+            if name == "lo0" || name.hasPrefix("pdp_ip") || name.hasPrefix("utun")
+                || name.hasPrefix("ipsec") || name.hasPrefix("awdl") || name.hasPrefix("llw")
+                || name == "ap0" { continue }
+
+            var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(sa, socklen_t(sa.pointee.sa_len), &hostBuf, socklen_t(hostBuf.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(cString: hostBuf)
+            guard isPrivateIPv4(ip) else { continue }
+
+            let score: Int
+            if name == "en0" {
+                score = 100                                  // WiFi，iPhone 开个人热点时也是 en0
+            } else if name.hasPrefix("en") {
+                score = 80                                   // 其他物理网口（USB 网卡等）
+            } else if name == "bridge0" || name.hasPrefix("ap1") {
+                score = 60                                   // 热点桥接
+            } else {
+                score = 40
             }
-            ptr = p.pointee.ifa_next
+            if best == nil || score > best!.score { best = (score, ip) }
         }
-        return result
+        return best?.ip
+    }
+
+    /// 是否 RFC1918 私有地址：10/8、172.16–172.31、192.168/16
+    /// （旧实现用 "172." 前缀判断，会把 172.32+ 的公网地址也算进来）
+    private static func isPrivateIPv4(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else { return false }
+        switch (parts[0], parts[1]) {
+        case (10, _): return true
+        case (172, 16...31): return true
+        case (192, 168): return true
+        default: return false
+        }
     }
 }
 
