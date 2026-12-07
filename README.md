@@ -66,10 +66,11 @@
 
 - 下载地址（TrollStore 直接打开链接即可，无需登录 GitHub）：
   ```
-  https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-ios-v1.10.1.ipa
+  https://github.com/ddahang/lan-walkie/releases/download/ipa-latest/LanWalkie-ios-v1.10.2.ipa
   ```
 - 安装：下载后用 **TrollStore** 打开 IPA，点 Install 安装，永久有效、无需 Apple 账号
 - 适用系统：iOS 16.0 – 16.6.1（TrollStore 支持范围）
+- v1.10.2 修复：① **本机地址取错**——创建频道页显示的「本机地址」不再取蜂窝/VPN 地址（如 `10.50.60.225`），改为按网卡名严格取 WiFi（`en0`）地址，从后台切回前台会自动刷新；② **加入页整页可滚动**——跨网段搜索面板展开后，搜索结果不再被挤出屏幕、小屏也能滚动查看
 - v1.10.1 新增：**跨网段搜索**（与安卓 v1.10.1 对齐）——不同部门/不同网段搜不到频道时，可手动触发逐个探测网段内的基站。默认分三批扫描常见网段（TP-Link/小米/华为/荣耀/华硕/企业 10.x 等 20 个网段），批次间隔 400ms；填了频道口令则扫到基站自动校验，口令正确直接加入并停止扫描，口令错误标记后继续扫；未填口令则找到即停、列表展示，点击再输口令。已加入过的基站网段会被记住并优先扫描
 - v1.9.5 修复：根治说话「无声音」——v1.9.4 自实现重采样循环里遗留每个 buffer 最多输出 4 个样本的上限（emitted<4），导致 48kHz 输入每 21ms 只输出 4 个 16kHz 样本（正常应约 341 个），人声被抽成孤立点、RMS 被噪声门滤成静音。移除该上限，由相位累加 nextOutPos 自然限速到 16kHz。
 - v1.9.4 修复：根治说话时的"刺啦"音——弃用 AVAudioConverter（它每个采集 buffer 边界会 flush 重采样滤波器，产生周期性脉冲噪声），改为自实现的跨 buffer 连续重采样（二阶低通抗混叠 + 3:1 整数抽取）
@@ -114,7 +115,7 @@
 局域网对讲机/
 ├── android/              Android 客户端（Kotlin，v1.9）
 │   └── app/src/main/java/com/kang/walkie/
-├── ios/                  iOS 客户端（SwiftUI，v1.10.1）
+├── ios/                  iOS 客户端（SwiftUI，v1.10.2）
 │   ├── LanWalkie/*.swift
 │   ├── project.yml       XcodeGen 配置（版本号在此）
 │   └── build-trollstore.sh   假签名 IPA 打包脚本
@@ -194,7 +195,7 @@ npx electron-builder --win portable
 
 ## 八、已知限制
 
-> ⚠️ **iOS 端已知问题（v1.10.1 仍未修复）：本机讲话时其他设备听不到声音。**
+> ⚠️ **iOS 端已知问题（v1.10.2 仍未修复）：本机讲话时其他设备听不到声音。**
 > 现象：iOS 端按住说话 / 声控模式均正常不闪退、也无「刺啦」杂音，但对端完全收不到人声；iOS 端收听别人说话正常。
 > 已排查（v1.9.5）：v1.9.4 自实现重采样循环遗留的每 buffer 最多输出 4 个样本上限（`emitted<4`）已移除，模拟验证输出速率正常（约 16000 样本/秒），因此「无声音」另有原因。
 > 待排查方向：① 采集链路实际 PCM 数据是否为静音（音频会话路由 / 麦克风权限 / 噪声门阈值误杀）；② VOX / 话权授权与帧发送链路；③ 服务端 talker 授权后的帧转发。

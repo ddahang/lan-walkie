@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import AVFoundation
 import CoreImage
+import Combine
 
 // MARK: - 配色（与安卓端一致）
 private extension Color {
@@ -317,8 +318,18 @@ struct CreateChannelView: View {
             if channel.isEmpty { channel = "\(savedNick)的频道" }
             let savedPwd = UserDefaults.standard.string(forKey: "pwd") ?? ""
             pwd = savedPwd.count >= 4 ? savedPwd : randomPassword()
-            localIp = WalkieEngine.lanIp().map { "http://\($0):\(WalkieEngine.httpPort)" } ?? "未连接 WiFi"
+            refreshLocalIp()
         }
+        // 从设置里连好 WiFi / 关掉代理后切回来，地址要跟着变（旧实现只在 onAppear 取一次）
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshLocalIp()
+        }
+    }
+
+    /// 刷新本机地址显示（只取 WiFi 网卡，见 WalkieEngine.lanIp）
+    private func refreshLocalIp() {
+        localIp = WalkieEngine.lanIp().map { "http://\($0):\(WalkieEngine.httpPort)" }
+            ?? "未连接 WiFi（请先连接 WiFi）"
     }
 
     private func fieldLabel(_ text: String) -> some View {
@@ -445,137 +456,135 @@ struct JoinChannelView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.top, 40)
                     }
-                }
-                .padding(.horizontal, 24)
-            }
-
-            Button {
-                manualExpanded.toggle()
-            } label: {
-                Text("连不上？手动输入服务器地址")
-                    .font(.system(size: 13))
-                    .foregroundColor(.walkieSub)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Color.walkieCard.cornerRadius(14))
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 12)
-
-            if manualExpanded {
-                VStack(spacing: 8) {
-                    TextField("服务器 IP（如 192.168.1.100）", text: $manualIp)
-                        .font(.system(size: 14))
-                        .foregroundColor(.walkieText)
-                        .keyboardType(.numbersAndPunctuation)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .padding(.horizontal, 16)
-                        .frame(height: 48)
-                        .background(FieldBox())
-                    TextField("频道口令", text: $manualPwd)
-                        .font(.system(size: 14))
-                        .foregroundColor(.walkieText)
-                        .keyboardType(.numberPad)
-                        .padding(.horizontal, 16)
-                        .frame(height: 48)
-                        .background(FieldBox())
-                    Button {
-                        let ip = manualIp.trimmingCharacters(in: .whitespaces)
-                        let p = manualPwd.trimmingCharacters(in: .whitespaces)
-                        guard !ip.isEmpty, !p.isEmpty else {
-                            engine.showToast?("请填写 IP 和口令")
-                            return
-                        }
-                        join(ip: ip, pwd: p)
-                    } label: {
-                        Text("加入")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(Color(red: 0x0D / 255, green: 0x13 / 255, blue: 0x21 / 255))
-                            .frame(maxWidth: .infinity, minHeight: 50)
-                            .background(Color.walkieCyan.cornerRadius(16))
-                    }
-                }
-                .padding(.horizontal, 24)
-                .padding(.top, 8)
-            }
-
-            // ---------- 跨网段搜索（对齐安卓 v1.10.1） ----------
-            Button {
-                scanExpanded.toggle()
-            } label: {
-                Text("🔍 跨网段搜索（不同部门网段搜不到时用）")
-                    .font(.system(size: 13))
-                    .foregroundColor(.walkieCyan)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Color.walkieCard.cornerRadius(14))
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 8)
-
-            if scanExpanded {
-                VStack(spacing: 8) {
-                    TextField("网段前缀（可选，如 192.168.8 或 10.10.0）", text: $scanSubnet)
-                        .font(.system(size: 14))
-                        .foregroundColor(.walkieText)
-                        .keyboardType(.numbersAndPunctuation)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .padding(.horizontal, 16)
-                        .frame(height: 48)
-                        .background(FieldBox())
-
-                    TextField("频道口令（可选，填入后扫到即自动匹配加入）", text: $scanPwd)
-                        .font(.system(size: 14))
-                        .foregroundColor(.walkieText)
-                        .keyboardType(.numberPad)
-                        .padding(.horizontal, 16)
-                        .frame(height: 48)
-                        .background(FieldBox())
 
                     Button {
-                        startScan()
+                        manualExpanded.toggle()
                     } label: {
-                        Text(scanning ? "搜索中…（约十几秒）" : "开始跨网段搜索")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(Color(red: 0x0D / 255, green: 0x13 / 255, blue: 0x21 / 255))
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .background((scanning ? Color.walkieSub : Color.walkieCyan).cornerRadius(16))
-                    }
-                    .disabled(scanning)
-
-                    if !scanStatus.isEmpty {
-                        Text(scanStatus)
-                            .font(.system(size: 12))
+                        Text("连不上？手动输入服务器地址")
+                            .font(.system(size: 13))
                             .foregroundColor(.walkieSub)
-                            .multilineTextAlignment(.leading)
-                            .lineSpacing(4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Color.walkieCard.cornerRadius(14))
+                    }
+                    .padding(.top, 12)
+
+                    if manualExpanded {
+                        VStack(spacing: 8) {
+                            TextField("服务器 IP（如 192.168.1.100）", text: $manualIp)
+                                .font(.system(size: 14))
+                                .foregroundColor(.walkieText)
+                                .keyboardType(.numbersAndPunctuation)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .padding(.horizontal, 16)
+                                .frame(height: 48)
+                                .background(FieldBox())
+                            TextField("频道口令", text: $manualPwd)
+                                .font(.system(size: 14))
+                                .foregroundColor(.walkieText)
+                                .keyboardType(.numberPad)
+                                .padding(.horizontal, 16)
+                                .frame(height: 48)
+                                .background(FieldBox())
+                            Button {
+                                let ip = manualIp.trimmingCharacters(in: .whitespaces)
+                                let p = manualPwd.trimmingCharacters(in: .whitespaces)
+                                guard !ip.isEmpty, !p.isEmpty else {
+                                    engine.showToast?("请填写 IP 和口令")
+                                    return
+                                }
+                                join(ip: ip, pwd: p)
+                            } label: {
+                                Text("加入")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundColor(Color(red: 0x0D / 255, green: 0x13 / 255, blue: 0x21 / 255))
+                                    .frame(maxWidth: .infinity, minHeight: 50)
+                                    .background(Color.walkieCyan.cornerRadius(16))
+                            }
+                        }
+                        .padding(.top, 8)
                     }
 
-                    ForEach(scanHits) { hit in
-                        Button {
-                            askIp = hit.ip
-                            askPwd = scanPwd.trimmingCharacters(in: .whitespaces)
-                            askForce = false
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(hit.pwdWrong ? "⚠️ \(hit.ip)" : hit.ip)
+                    // ---------- 跨网段搜索（对齐安卓 v1.10.1） ----------
+                    Button {
+                        scanExpanded.toggle()
+                    } label: {
+                        Text("🔍 跨网段搜索（不同部门网段搜不到时用）")
+                            .font(.system(size: 13))
+                            .foregroundColor(.walkieCyan)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Color.walkieCard.cornerRadius(14))
+                    }
+                    .padding(.top, 8)
+
+                    if scanExpanded {
+                        VStack(spacing: 8) {
+                            TextField("网段前缀（可选，如 192.168.8 或 10.10.0）", text: $scanSubnet)
+                                .font(.system(size: 14))
+                                .foregroundColor(.walkieText)
+                                .keyboardType(.numbersAndPunctuation)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .padding(.horizontal, 16)
+                                .frame(height: 48)
+                                .background(FieldBox())
+
+                            TextField("频道口令（可选，填入后扫到即自动匹配加入）", text: $scanPwd)
+                                .font(.system(size: 14))
+                                .foregroundColor(.walkieText)
+                                .keyboardType(.numberPad)
+                                .padding(.horizontal, 16)
+                                .frame(height: 48)
+                                .background(FieldBox())
+
+                            Button {
+                                startScan()
+                            } label: {
+                                Text(scanning ? "搜索中…（约十几秒）" : "开始跨网段搜索")
                                     .font(.system(size: 15, weight: .bold))
-                                    .foregroundColor(hit.pwdWrong ? .walkieOrange : .walkieCyan)
-                                Text(hit.pwdWrong ? "口令不匹配 · 点击重输口令" : "端口可连 · 点击输入口令加入")
-                                    .font(.system(size: 11))
-                                    .foregroundColor(.walkieSub)
+                                    .foregroundColor(Color(red: 0x0D / 255, green: 0x13 / 255, blue: 0x21 / 255))
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                                    .background((scanning ? Color.walkieSub : Color.walkieCyan).cornerRadius(16))
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
-                            .background(Color.walkieCard.cornerRadius(12))
+                            .disabled(scanning)
+
+                            if !scanStatus.isEmpty {
+                                Text(scanStatus)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.walkieSub)
+                                    .multilineTextAlignment(.leading)
+                                    .lineSpacing(4)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+
+                            ForEach(scanHits) { hit in
+                                Button {
+                                    askIp = hit.ip
+                                    askPwd = scanPwd.trimmingCharacters(in: .whitespaces)
+                                    askForce = false
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(hit.pwdWrong ? "⚠️ \(hit.ip)" : hit.ip)
+                                            .font(.system(size: 15, weight: .bold))
+                                            .foregroundColor(hit.pwdWrong ? .walkieOrange : .walkieCyan)
+                                        Text(hit.pwdWrong ? "口令不匹配 · 点击重输口令" : "端口可连 · 点击输入口令加入")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.walkieSub)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                    .background(Color.walkieCard.cornerRadius(12))
+                                }
+                            }
                         }
+                        .padding(.top, 8)
                     }
                 }
                 .padding(.horizontal, 24)
-                .padding(.top, 8)
+                .padding(.bottom, 28)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.walkieBg.ignoresSafeArea())
